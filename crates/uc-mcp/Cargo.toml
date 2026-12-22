@@ -19,7 +19,6 @@ path = "src/lib.rs"
 uc-core = { path = "../../vendor/UC-2/rust/crates/uc-core" }
 uc-kernel = { path = "../../vendor/UC-2/rust/crates/uc-kernel" }
 uc-browser = { path = "../../vendor/UC-2/rust/crates/uc-browser" }
-uc-math = { path = "../../vendor/UC-2/rust/crates/uc-math" }
 uc-captcha = { path = "../../vendor/UC-2/rust/crates/uc-captcha" }
 uc-env = { path = "../../vendor/UC-2/rust/crates/uc-env" }
 uc-reporting = { path = "../../vendor/UC-2/rust/crates/uc-reporting" }
