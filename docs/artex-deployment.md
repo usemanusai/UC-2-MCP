@@ -115,6 +115,7 @@ The values must be the **qualified** names. ARTEX matches these lists with
 | :--- | :--- |
 | `ReadonlyRootfs: true` | The server writes only to `/workspace`. The image sets `UC_MCP_PROFILE_ROOT=/workspace/.uc-mcp/profiles` and `UC_MCP_TELEMETRY_DB=/workspace/.uc-mcp/telemetry.sqlite` for that reason. |
 | `/home/exec` is a 128 MB tmpfs | Too small for a Chrome profile, which is why the profile root is not left at its default under `$HOME`. |
+| `/home/exec` is owned by root | The image runs as uid 10001, so it cannot create `$HOME/.local` or Chrome's crash database there. Chrome then aborts with `chrome_crashpad_handler: --database is required` and the launch surfaces only as a DevTools port timeout. The server probes `$HOME` at startup and, when it is not writable, points `HOME` at `<profile root>/home` and logs a warning. Mount the tmpfs with `uid=10001,gid=10001` to avoid the fallback. |
 | `/tmp` is a 128 MB tmpfs, `noexec` | `--disable-dev-shm-usage` is already passed, so Chrome uses `/tmp` instead of `/dev/shm`. Keep one or two sessions per container. |
 | `CapDrop: ALL`, `no-new-privileges` | Chrome's namespace sandbox cannot start. Launch with `headless_mode: true`, which makes the kernel add `--no-sandbox`. A headed launch will fail. |
 | `PidsLimit: 256` | One Chrome instance uses roughly 20–40 processes. Fine for one or two sessions; not for eight. |
@@ -139,6 +140,12 @@ egress proxy in this order:
 Inside a task container the second step wins, so every launch binds the task's
 own proxy without per-task configuration. Evidence then lands in that task's
 recording proxy and binds to its exploration graph.
+
+Chrome bypasses loopback implicitly, but the CDP client does not: with
+`HTTP_PROXY` set, reqwest routed the DevTools request to `127.0.0.1:9222`
+through the proxy and the launch failed with `cdp error in connect: HTTP error:
+500`. The server therefore adds `127.0.0.1` and `localhost` to `NO_PROXY` at
+startup, preserving any entries already there.
 
 ### Credentials
 
