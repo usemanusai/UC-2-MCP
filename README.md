@@ -1,5 +1,7 @@
 # uc-2-mcp
 
+[![CI](https://github.com/usemanusai/UC-2-MCP/actions/workflows/ci.yml/badge.svg)](https://github.com/usemanusai/UC-2-MCP/actions/workflows/ci.yml)
+
 A Model Context Protocol server that exposes the [UC-2](https://github.com/usemanusai/UC-2)
 stealth browser engine to [ARTEX-RAVERSE](https://github.com/usemanusai/ARTEX-RAVERSE)
 worker agents.
