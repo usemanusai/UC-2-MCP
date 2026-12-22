@@ -1,0 +1,6 @@
+[toolchain]
+# Pinned to the compiler the vendored UC-2 engine is verified against, so the
+# crate graph builds with the same rustc that CI uses for UC-2 itself.
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

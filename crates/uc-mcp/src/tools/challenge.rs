@@ -1,0 +1,832 @@
+//! Challenge resolution switchboard.
+//!
+//! Four resolution paths, tried in the order the reference engine uses them:
+//!
+//! 1. **In-browser** — `uc-browser::cloudflare` patches `isTrusted`, clicks the
+//!    widget, and verifies the interstitial cleared.
+//! 2. **Solver extension** — one of the eight Chrome Web Store resolvers in the
+//!    UC-2 catalogue, activated through the `Extensions` CDP domain.
+//! 3. **Claude proxy bridge** — the local OCR bridge, health-checked before use.
+//! 4. **Provider APIs** — CapSolver, 2Captcha, or AntiCaptcha through the
+//!    `uc-captcha` dispatcher, which records per-service telemetry.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+
+use uc_browser::cloudflare::{
+    detect_challenge, solve_cloudflare_challenge, SolveOutcome, SolverOptions,
+};
+use uc_browser::solver_switchboard::SolverSwitchboard;
+use uc_captcha::dispatcher::{
+    get_dispatcher, TYPE_AUTO, TYPE_HCAPTCHA, TYPE_IMG_SELECT, TYPE_RECAPTCHA, TYPE_TEXT,
+};
+use uc_captcha::proxy_bridge::{is_proxy_healthy_at, proxy_defaults};
+use uc_core::ai::{provider_by_id, ByokConfig};
+use uc_core::config::CaptchaService;
+use uc_env::solvers::{CaptchaKind, SolverSecrets};
+
+use crate::error::{ToolResult, UcMcpError};
+use crate::state::ServerState;
+use crate::tools::browser::note_call;
+use crate::tools::solvers::{select_solver, storage_for};
+
+/// Environment variable holding the provider API key.
+pub const CAPTCHA_API_KEY_ENV: &str = "UC_CAPTCHA_API_KEY";
+
+/// Environment variable selecting the provider.
+pub const CAPTCHA_SERVICE_ENV: &str = "UC_CAPTCHA_SERVICE";
+
+/// Default window an activated extension gets to clear the challenge.
+const DEFAULT_EXTENSION_TIMEOUT_SECS: u64 = 45;
+
+/// Challenge categories the switchboard resolves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChallengeKind {
+    /// A widget-based verification such as reCAPTCHA or Turnstile.
+    StandardVerification,
+    /// A Cloudflare interstitial or interactive checkbox.
+    InteractiveChallenge,
+    /// A bare image with no widget; provider APIs only.
+    CustomImage,
+}
+
+impl ChallengeKind {
+    /// Parse the wire name.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "standard_verification" => Some(ChallengeKind::StandardVerification),
+            "interactive_challenge" => Some(ChallengeKind::InteractiveChallenge),
+            "custom_image" => Some(ChallengeKind::CustomImage),
+            _ => None,
+        }
+    }
+
+    /// Wire name used in results and logs.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ChallengeKind::StandardVerification => "standard_verification",
+            ChallengeKind::InteractiveChallenge => "interactive_challenge",
+            ChallengeKind::CustomImage => "custom_image",
+        }
+    }
+
+    /// CAPTCHA family this challenge type implies when the caller is silent.
+    fn default_captcha_kind(&self) -> CaptchaKind {
+        match self {
+            ChallengeKind::StandardVerification => CaptchaKind::Recaptcha,
+            ChallengeKind::InteractiveChallenge => CaptchaKind::Turnstile,
+            ChallengeKind::CustomImage => CaptchaKind::ImageText,
+        }
+    }
+}
+
+/// BYOK and site credentials for the extension resolvers.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct SolverSecretsArgs {
+    /// BYOK provider id (`openai`, `anthropic`, `gemini`, ...).
+    #[serde(default)]
+    pub byok_provider: Option<String>,
+    /// BYOK API key.
+    #[serde(default)]
+    pub byok_api_key: Option<String>,
+    /// BYOK model override.
+    #[serde(default)]
+    pub byok_model: Option<String>,
+    /// BYOK endpoint override.
+    #[serde(default)]
+    pub byok_base_url: Option<String>,
+    /// AIMS roll number for the site autofill extension.
+    #[serde(default)]
+    pub aims_username: Option<String>,
+    /// AIMS password for the site autofill extension.
+    #[serde(default)]
+    pub aims_password: Option<String>,
+    /// Legacy Gemini key for the LLM solver.
+    #[serde(default)]
+    pub gemini_api_key: Option<String>,
+}
+
+impl SolverSecretsArgs {
+    /// Merge these overrides onto the process environment.
+    fn resolve(&self) -> SolverSecrets {
+        let mut secrets = SolverSecrets::from_env();
+        if let Some(key) = non_empty(&self.gemini_api_key) {
+            secrets.gemini_api_key = Some(key);
+        }
+        if let Some(value) = non_empty(&self.aims_username) {
+            secrets.aims_username = Some(value);
+        }
+        if let Some(value) = non_empty(&self.aims_password) {
+            secrets.aims_password = Some(value);
+        }
+        if let Some(provider_id) = non_empty(&self.byok_provider) {
+            if let Some(provider) = provider_by_id(&provider_id) {
+                let api_key = non_empty(&self.byok_api_key).unwrap_or_default();
+                let base_url = non_empty(&self.byok_base_url)
+                    .unwrap_or_else(|| provider.default_base_url.to_string());
+                let model = non_empty(&self.byok_model)
+                    .unwrap_or_else(|| provider.default_model.to_string());
+                secrets.byok = Some(ByokConfig {
+                    provider,
+                    api_key,
+                    base_url,
+                    model,
+                    api_version: None,
+                    account_id: None,
+                    region: None,
+                });
+            }
+        }
+        secrets
+    }
+}
+
+fn non_empty(value: &Option<String>) -> Option<String> {
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+}
+
+/// Arguments for `mcp_uc_resolve_challenge`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ResolveChallengeArgs {
+    /// Session holding the challenged page; defaults to the most recent session.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// Challenge type.
+    #[schemars(extend("enum" = [
+        "standard_verification",
+        "interactive_challenge",
+        "custom_image"
+    ]))]
+    pub challenge_type: String,
+    /// Public site key.
+    #[serde(default)]
+    pub site_key: Option<String>,
+    /// Target page URL.
+    #[serde(default)]
+    pub page_url: Option<String>,
+    /// Resolution path: `auto`, `in_browser`, `extension`, or `provider`.
+    #[serde(default = "default_resolution")]
+    pub resolution: String,
+    /// CAPTCHA family, when it differs from the challenge type.
+    #[serde(default)]
+    pub captcha_kind: Option<String>,
+    /// Pin one solver extension by slug.
+    #[serde(default)]
+    pub solver_slug: Option<String>,
+    /// Unpacked solver directories to load into the running browser first.
+    #[serde(default)]
+    pub solver_dirs: Vec<String>,
+    /// BYOK and site credentials for the extension resolvers.
+    #[serde(default)]
+    pub solver_secrets: Option<SolverSecretsArgs>,
+    /// Seconds an activated extension gets to clear the challenge.
+    #[serde(default = "default_extension_timeout")]
+    pub extension_timeout_secs: u64,
+    /// Provider override: `capsolver`, `twocaptcha`, `anticaptcha`, or `local`.
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// Provider API key; falls back to `UC_CAPTCHA_API_KEY`.
+    #[serde(default)]
+    pub api_key: Option<String>,
+    /// Task type override understood by the provider.
+    #[serde(default)]
+    pub task_type: Option<String>,
+    /// Extra provider parameters merged into the task payload.
+    #[serde(default)]
+    pub params: Option<Map<String, Value>>,
+    /// Attempts the in-browser solver makes.
+    #[serde(default = "default_attempts")]
+    pub max_attempts: usize,
+    /// Seconds to settle after a click before verifying.
+    #[serde(default = "default_settle")]
+    pub settle_delay_secs: u64,
+    /// Consult the local Claude OCR bridge when the other paths fail.
+    #[serde(default = "default_true")]
+    pub use_claude_proxy: bool,
+}
+
+fn default_resolution() -> String {
+    "auto".to_string()
+}
+
+fn default_extension_timeout() -> u64 {
+    DEFAULT_EXTENSION_TIMEOUT_SECS
+}
+
+fn default_attempts() -> usize {
+    5
+}
+
+fn default_settle() -> u64 {
+    5
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Resolution paths in the order `auto` tries them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Resolution {
+    Auto,
+    InBrowser,
+    Extension,
+    Provider,
+}
+
+impl Resolution {
+    fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Resolution::Auto),
+            "in_browser" | "browser" => Some(Resolution::InBrowser),
+            "extension" | "solver" => Some(Resolution::Extension),
+            "provider" | "api" => Some(Resolution::Provider),
+            _ => None,
+        }
+    }
+}
+
+/// Resolve the provider from the argument or the environment.
+fn resolve_service(explicit: Option<&str>) -> CaptchaService {
+    match explicit {
+        Some(value) => CaptchaService::parse(value),
+        None => match std::env::var(CAPTCHA_SERVICE_ENV) {
+            Ok(value) => CaptchaService::parse(&value),
+            Err(_) => CaptchaService::Capsolver,
+        },
+    }
+}
+
+/// Resolve the provider API key.
+fn resolve_api_key(explicit: Option<&str>) -> Option<String> {
+    explicit
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            std::env::var(CAPTCHA_API_KEY_ENV)
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        })
+}
+
+/// Map the tool's challenge type onto a provider task type.
+fn task_type_for(challenge_type: ChallengeKind, explicit: Option<&str>) -> &'static str {
+    if let Some(explicit) = explicit {
+        return match explicit.trim().to_ascii_lowercase().as_str() {
+            "recaptcha" | "recaptcha_v2" => TYPE_RECAPTCHA,
+            "hcaptcha" => TYPE_HCAPTCHA,
+            "image_select" => TYPE_IMG_SELECT,
+            "text" => TYPE_TEXT,
+            _ => TYPE_AUTO,
+        };
+    }
+    match challenge_type {
+        ChallengeKind::StandardVerification => TYPE_RECAPTCHA,
+        ChallengeKind::InteractiveChallenge => TYPE_HCAPTCHA,
+        ChallengeKind::CustomImage => TYPE_IMG_SELECT,
+    }
+}
+
+/// Host name of a URL, for solver host scoping.
+fn host_of(url: &str) -> Option<String> {
+    let without_scheme = url.split("://").nth(1).unwrap_or(url);
+    let host = without_scheme.split('/').next()?.rsplit('@').next()?;
+    let host = host.split(':').next()?;
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+/// Activate a solver extension and wait for it to clear the challenge.
+async fn resolve_via_extension(
+    session: &mut crate::session::BrowserSession,
+    kind: CaptchaKind,
+    host: Option<&str>,
+    pinned: Option<&str>,
+    solver_dirs: &[String],
+    secrets: &SolverSecrets,
+    timeout: Duration,
+) -> Value {
+    let port = session.port();
+    let mut switchboard = match SolverSwitchboard::connect(port).await {
+        Ok(switchboard) => switchboard,
+        Err(error) => {
+            return json!({
+                "path": "extension",
+                "activated": false,
+                "error": format!("could not reach the Extensions domain on port {port}: {error}"),
+            })
+        }
+    };
+
+    // Load any packages the caller handed us before looking for a match.
+    let mut newly_loaded: Vec<Value> = Vec::new();
+    for directory in solver_dirs {
+        let trimmed = directory.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match switchboard.load_unpacked(trimmed, false).await {
+            Ok(id) => newly_loaded.push(json!({"directory": trimmed, "id": id, "loaded": true})),
+            Err(error) => newly_loaded.push(json!({
+                "directory": trimmed,
+                "loaded": false,
+                "error": error.to_string(),
+            })),
+        }
+    }
+
+    let loaded = match switchboard.list().await {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            return json!({
+                "path": "extension",
+                "activated": false,
+                "error": format!("Extensions.getExtensions failed: {error}"),
+            })
+        }
+    };
+
+    let loaded_solvers: Vec<Value> = loaded
+        .iter()
+        .filter_map(|extension| {
+            extension.solver().map(|solver| {
+                json!({
+                    "slug": solver.slug,
+                    "id": extension.id,
+                    "name": extension.name,
+                    "enabled": extension.enabled,
+                    "handles_kind": solver.handles(kind, host),
+                })
+            })
+        })
+        .collect();
+
+    let candidate = loaded
+        .iter()
+        .filter_map(|extension| extension.solver().map(|solver| (extension, solver)))
+        .filter(|(_, solver)| solver.handles(kind, host))
+        .filter(|(_, solver)| pinned.map(|slug| solver.slug == slug).unwrap_or(true))
+        .min_by_key(|(_, solver)| solver.priority);
+
+    let Some((extension, solver)) = candidate else {
+        let recommended = select_solver(kind, host, pinned).map(|solver| solver.slug);
+        return json!({
+            "path": "extension",
+            "activated": false,
+            "captcha_kind": kind.as_str(),
+            "host": host,
+            "newly_loaded": newly_loaded,
+            "loaded_solvers": loaded_solvers,
+            "recommended_slug": recommended,
+            "error": match recommended {
+                Some(slug) => format!(
+                    "no loaded extension handles {}; install '{slug}' with mcp_uc_seed_session",
+                    kind.as_str()
+                ),
+                None => format!(
+                    "no extension in the UC-2 catalogue handles {}; use the provider path",
+                    kind.as_str()
+                ),
+            },
+        });
+    };
+
+    let missing = solver.missing_secrets(secrets);
+    let mut documents_written = 0usize;
+    let mut storage_error = None;
+    if missing.is_empty() {
+        let documents = storage_for(solver, secrets, host);
+        for document in &documents {
+            match switchboard
+                .apply_storage(&extension.id, &extension.path, document)
+                .await
+            {
+                Ok(()) => documents_written += 1,
+                Err(error) => {
+                    storage_error = Some(error.to_string());
+                    break;
+                }
+            }
+        }
+    }
+
+    // Give the extension time to act, then check whether the challenge cleared.
+    let deadline = std::time::Instant::now() + timeout;
+    let mut cleared = false;
+    let mut polls = 0u32;
+    while std::time::Instant::now() < deadline {
+        polls += 1;
+        if detect_challenge(&mut session.cdp).await.is_none() {
+            cleared = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+
+    json!({
+        "path": "extension",
+        "activated": true,
+        "captcha_kind": kind.as_str(),
+        "host": host,
+        "solver": {
+            "slug": solver.slug,
+            "id": extension.id,
+            "name": extension.name,
+            "priority": solver.priority,
+        },
+        "newly_loaded": newly_loaded,
+        "loaded_solvers": loaded_solvers,
+        "missing_secrets": missing,
+        "storage_documents_written": documents_written,
+        "storage_error": storage_error,
+        "cleared": cleared,
+        "polls": polls,
+    })
+}
+
+/// Resolve a challenge on the attached page.
+pub async fn resolve_challenge(
+    state: &ServerState,
+    args: ResolveChallengeArgs,
+) -> ToolResult<Value> {
+    let challenge_type = ChallengeKind::parse(&args.challenge_type).ok_or_else(|| {
+        UcMcpError::InvalidArgument(format!(
+            "challenge_type must be standard_verification, interactive_challenge, or custom_image (got '{}')",
+            args.challenge_type
+        ))
+    })?;
+    let challenge_type_name = challenge_type.as_str();
+
+    let resolution = Resolution::parse(&args.resolution).ok_or_else(|| {
+        UcMcpError::InvalidArgument(format!(
+            "resolution must be auto, in_browser, extension, or provider (got '{}')",
+            args.resolution
+        ))
+    })?;
+
+    let kind = match args.captcha_kind.as_deref() {
+        Some(raw) => CaptchaKind::parse(raw).ok_or_else(|| {
+            UcMcpError::InvalidArgument(format!(
+                "captcha_kind must be one of {:?} (got '{raw}')",
+                CaptchaKind::all()
+                    .iter()
+                    .map(|kind| kind.as_str())
+                    .collect::<Vec<_>>()
+            ))
+        })?,
+        None => challenge_type.default_captcha_kind(),
+    };
+
+    let handle = state.sessions.resolve(args.session_id.as_deref()).await?;
+    let mut session = handle.lock().await;
+    note_call(&mut session);
+
+    let session_id = session.id.clone();
+    let page_url = args
+        .page_url
+        .clone()
+        .or_else(|| Some(session.target_url.clone()));
+    let host = page_url.as_deref().and_then(host_of);
+    let mut steps: Vec<Value> = Vec::new();
+
+    let try_in_browser = matches!(resolution, Resolution::Auto | Resolution::InBrowser)
+        && challenge_type != ChallengeKind::CustomImage;
+    let try_extension = matches!(resolution, Resolution::Auto | Resolution::Extension);
+    let try_provider = matches!(resolution, Resolution::Auto | Resolution::Provider);
+
+    // Path 1: in-browser solving. A custom image challenge has no widget to
+    // click, so it goes straight to the extension or provider.
+    if try_in_browser {
+        let detected = detect_challenge(&mut session.cdp).await;
+        let options = SolverOptions {
+            max_attempts: args.max_attempts.max(1),
+            attempt_delay: Duration::from_secs(4),
+            settle_delay: Duration::from_secs(args.settle_delay_secs),
+        };
+        let outcome = solve_cloudflare_challenge(&mut session.cdp, &options).await;
+        let clear = outcome.is_clear();
+        steps.push(json!({
+            "path": "in_browser",
+            "detected": detected.map(|kind| kind.label()),
+            "outcome": match outcome {
+                SolveOutcome::NotDetected => "not_detected",
+                SolveOutcome::Solved { .. } => "solved",
+                SolveOutcome::Failed { .. } => "failed",
+            },
+            "attempts": match outcome {
+                SolveOutcome::NotDetected => 0,
+                SolveOutcome::Solved { attempts } | SolveOutcome::Failed { attempts } => attempts,
+            },
+        }));
+        if clear {
+            return Ok(json!({
+                "session_id": session_id,
+                "challenge_type": challenge_type_name,
+                "captcha_kind": kind.as_str(),
+                "resolved": true,
+                "resolved_by": "in_browser",
+                "page_url": page_url,
+                "steps": steps,
+            }));
+        }
+    }
+
+    // Path 2: a solver extension from the UC-2 catalogue.
+    if try_extension {
+        let secrets = args
+            .solver_secrets
+            .as_ref()
+            .map(SolverSecretsArgs::resolve)
+            .unwrap_or_else(SolverSecrets::from_env);
+        let step = resolve_via_extension(
+            &mut session,
+            kind,
+            host.as_deref(),
+            args.solver_slug.as_deref(),
+            &args.solver_dirs,
+            &secrets,
+            Duration::from_secs(args.extension_timeout_secs.max(1)),
+        )
+        .await;
+        let cleared = step
+            .get("cleared")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        steps.push(step);
+        if cleared {
+            return Ok(json!({
+                "session_id": session_id,
+                "challenge_type": challenge_type_name,
+                "captcha_kind": kind.as_str(),
+                "resolved": true,
+                "resolved_by": "extension",
+                "page_url": page_url,
+                "steps": steps,
+            }));
+        }
+    }
+
+    // Path 3: the local Claude OCR bridge, health-checked only.
+    if args.use_claude_proxy {
+        let client = reqwest::Client::new();
+        let defaults = proxy_defaults();
+        let healthy =
+            is_proxy_healthy_at(&client, &defaults.base_url, Duration::from_secs(3)).await;
+        steps.push(json!({
+            "path": "claude_proxy_bridge",
+            "base_url": defaults.base_url,
+            "model": defaults.model,
+            "healthy": healthy,
+        }));
+    }
+
+    // Path 4: a provider API.
+    let service = resolve_service(args.provider.as_deref());
+    let api_key = resolve_api_key(args.api_key.as_deref());
+    let task_type = task_type_for(challenge_type, args.task_type.as_deref());
+
+    if !try_provider {
+        return Ok(json!({
+            "session_id": session_id,
+            "challenge_type": challenge_type_name,
+            "captcha_kind": kind.as_str(),
+            "resolved": false,
+            "resolved_by": null,
+            "page_url": page_url,
+            "task_type": task_type,
+            "steps": steps,
+        }));
+    }
+
+    let Some(api_key) = api_key else {
+        steps.push(json!({
+            "path": "provider_api",
+            "service": service_name(service),
+            "error": format!("no API key; set {CAPTCHA_API_KEY_ENV} or pass api_key"),
+        }));
+        return Ok(json!({
+            "session_id": session_id,
+            "challenge_type": challenge_type_name,
+            "captcha_kind": kind.as_str(),
+            "resolved": false,
+            "resolved_by": null,
+            "page_url": page_url,
+            "task_type": task_type,
+            "steps": steps,
+        }));
+    };
+
+    let dispatcher = get_dispatcher(service_name(service), &api_key, None, false, false);
+    let mut params: Map<String, Value> = args.params.clone().unwrap_or_default();
+    if let Some(site_key) = &args.site_key {
+        params.insert("sitekey".to_string(), json!(site_key));
+    }
+    if let Some(url) = &page_url {
+        params.insert("websiteURL".to_string(), json!(url));
+    }
+    if !params.contains_key("type") {
+        params.insert("type".to_string(), json!(task_type));
+    }
+
+    let solution = dispatcher.solve(task_type, params).await;
+    let resolved = solution.is_some();
+    steps.push(json!({
+        "path": "provider_api",
+        "service": service_name(service),
+        "task_type": task_type,
+        "resolved": resolved,
+    }));
+
+    Ok(json!({
+        "session_id": session_id,
+        "challenge_type": challenge_type_name,
+        "captcha_kind": kind.as_str(),
+        "resolved": resolved,
+        "resolved_by": if resolved { Some("provider_api") } else { None },
+        "page_url": page_url,
+        "task_type": task_type,
+        "solution": solution,
+        "steps": steps,
+    }))
+}
+
+/// Provider name used by the dispatcher and its telemetry.
+fn service_name(service: CaptchaService) -> &'static str {
+    match service {
+        CaptchaService::Capsolver => "capsolver",
+        CaptchaService::Twocaptcha => "twocaptcha",
+        CaptchaService::Anticaptcha => "anticaptcha",
+        CaptchaService::Local => "local",
+    }
+}
+
+/// Expose the provider catalogue for diagnostics.
+pub fn provider_catalogue() -> Value {
+    let mut services = HashMap::new();
+    for service in [
+        CaptchaService::Capsolver,
+        CaptchaService::Twocaptcha,
+        CaptchaService::Anticaptcha,
+        CaptchaService::Local,
+    ] {
+        services.insert(
+            service_name(service).to_string(),
+            json!({
+                "base_url": uc_captcha::dispatcher::provider_base_url(service),
+                "requires_api_key": !matches!(service, CaptchaService::Local),
+            }),
+        );
+    }
+    json!({
+        "services": services,
+        "task_types": {
+            "recaptcha": TYPE_RECAPTCHA,
+            "hcaptcha": TYPE_HCAPTCHA,
+            "image_select": TYPE_IMG_SELECT,
+            "text": TYPE_TEXT,
+            "auto": TYPE_AUTO,
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn challenge_types_map_onto_provider_tasks() {
+        assert_eq!(
+            task_type_for(ChallengeKind::StandardVerification, None),
+            TYPE_RECAPTCHA
+        );
+        assert_eq!(
+            task_type_for(ChallengeKind::InteractiveChallenge, None),
+            TYPE_HCAPTCHA
+        );
+        assert_eq!(
+            task_type_for(ChallengeKind::CustomImage, None),
+            TYPE_IMG_SELECT
+        );
+    }
+
+    #[test]
+    fn an_explicit_task_type_wins() {
+        assert_eq!(
+            task_type_for(ChallengeKind::CustomImage, Some("text")),
+            TYPE_TEXT
+        );
+        assert_eq!(
+            task_type_for(ChallengeKind::CustomImage, Some("unknown")),
+            TYPE_AUTO
+        );
+    }
+
+    #[test]
+    fn challenge_wire_names_match_the_schema() {
+        assert_eq!(
+            ChallengeKind::StandardVerification.as_str(),
+            "standard_verification"
+        );
+        assert_eq!(
+            ChallengeKind::InteractiveChallenge.as_str(),
+            "interactive_challenge"
+        );
+        assert_eq!(ChallengeKind::CustomImage.as_str(), "custom_image");
+    }
+
+    #[test]
+    fn challenge_types_parse_from_the_wire_name() {
+        assert_eq!(
+            ChallengeKind::parse("standard_verification"),
+            Some(ChallengeKind::StandardVerification)
+        );
+        assert_eq!(
+            ChallengeKind::parse(" CUSTOM_IMAGE "),
+            Some(ChallengeKind::CustomImage)
+        );
+        assert_eq!(ChallengeKind::parse("turnstile"), None);
+    }
+
+    #[test]
+    fn challenge_types_imply_a_captcha_family() {
+        assert_eq!(
+            ChallengeKind::StandardVerification.default_captcha_kind(),
+            CaptchaKind::Recaptcha
+        );
+        assert_eq!(
+            ChallengeKind::InteractiveChallenge.default_captcha_kind(),
+            CaptchaKind::Turnstile
+        );
+        assert_eq!(
+            ChallengeKind::CustomImage.default_captcha_kind(),
+            CaptchaKind::ImageText
+        );
+    }
+
+    #[test]
+    fn resolution_paths_parse() {
+        assert_eq!(Resolution::parse("auto"), Some(Resolution::Auto));
+        assert_eq!(Resolution::parse("EXTENSION"), Some(Resolution::Extension));
+        assert_eq!(Resolution::parse("provider"), Some(Resolution::Provider));
+        assert_eq!(Resolution::parse("telepathy"), None);
+    }
+
+    #[test]
+    fn hosts_are_extracted_from_urls() {
+        assert_eq!(
+            host_of("https://aims.iith.ac.in/login?x=1"),
+            Some("aims.iith.ac.in".to_string())
+        );
+        assert_eq!(
+            host_of("http://user:pass@example.com:8080/path"),
+            Some("example.com".to_string())
+        );
+        assert_eq!(host_of("about:blank"), Some("about".to_string()));
+    }
+
+    #[test]
+    fn the_catalogue_lists_every_provider() {
+        let catalogue = provider_catalogue();
+        assert!(catalogue["services"]["capsolver"]["base_url"].is_string());
+        assert_eq!(catalogue["services"]["local"]["requires_api_key"], false);
+    }
+
+    #[test]
+    fn byok_overrides_build_a_provider_config() {
+        let args = SolverSecretsArgs {
+            byok_provider: Some("openai".to_string()),
+            byok_api_key: Some("sk-test".to_string()),
+            byok_model: Some("gpt-test".to_string()),
+            ..SolverSecretsArgs::default()
+        };
+        let secrets = args.resolve();
+        let byok = secrets.byok.expect("byok config");
+        assert_eq!(byok.provider.id, "openai");
+        assert_eq!(byok.api_key, "sk-test");
+        assert_eq!(byok.model, "gpt-test");
+    }
+
+    #[test]
+    fn an_unknown_byok_provider_is_ignored() {
+        // `resolve` starts from the environment, so the assertion is that the
+        // bogus override never becomes the active provider.
+        let args = SolverSecretsArgs {
+            byok_provider: Some("not-a-provider".to_string()),
+            byok_api_key: Some("sk-test".to_string()),
+            ..SolverSecretsArgs::default()
+        };
+        if let Some(byok) = args.resolve().byok {
+            assert_ne!(byok.provider.id, "not-a-provider");
+        }
+    }
+}

@@ -1,0 +1,625 @@
+//! Browser lifecycle tools: launch, stealth, navigate, screenshot, close, list.
+//!
+//! Every handler delegates to `uc-browser`, which owns the Chrome process
+//! kernel, the DevTools readiness contract, and the fingerprint patch set.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use uc_browser::page::AutomationPage;
+use uc_browser::solver_switchboard::{switchboard_arguments, SolverSwitchboard};
+use uc_browser::stealth::{apply_stealth, install_stealth_source, probe_stealth, StealthConfig};
+use uc_browser::tab_monitor::port_open;
+use uc_browser::{find_free_port, launch_with_retries, CdpSession, LaunchOptions, RetryPolicy};
+use uc_personas::StealthPersonaGenerator;
+
+use crate::config::ensure_dir;
+use crate::error::{ToolResult, UcMcpError};
+use crate::session::{BrowserSession, SessionHandle};
+use crate::state::ServerState;
+
+/// Default debugging port from the tool contract.
+pub const DEFAULT_DEBUG_PORT: u16 = 9222;
+
+/// Port probe timeout when checking whether a port is already bound.
+const PORT_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Arguments for `mcp_uc_browser_launch`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BrowserLaunchArgs {
+    /// Target web application URL.
+    pub target_url: String,
+    /// Headless or headed execution mode.
+    #[serde(default)]
+    pub headless_mode: bool,
+    /// Remote debugging port; `0` picks a free port automatically.
+    #[serde(default = "default_debug_port")]
+    pub debug_port: u16,
+    /// Egress proxy URL; defaults to `ARTEX_EGRESS_PROXY_URL`.
+    #[serde(default = "default_egress_proxy")]
+    pub egress_proxy: String,
+    /// User-Agent string override.
+    #[serde(default)]
+    pub custom_user_agent: Option<String>,
+    /// Profile sandbox path; a per-session directory is created when omitted.
+    #[serde(default)]
+    pub profile_path: Option<String>,
+    /// Profile name inside the sandbox (`Default` when omitted).
+    #[serde(default)]
+    pub profile_directory: Option<String>,
+    /// Explicit session id; generated when omitted.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// Seed for the behavioural persona and interaction RNG.
+    #[serde(default)]
+    pub persona_seed: Option<u64>,
+    /// Unpacked extension directories to load.
+    #[serde(default)]
+    pub extension_dirs: Vec<String>,
+    /// Deadline for Chrome to answer on its DevTools port.
+    #[serde(default = "default_launch_timeout")]
+    pub timeout_secs: u64,
+    /// Launch attempts before the call fails.
+    #[serde(default = "default_launch_attempts")]
+    pub max_attempts: usize,
+}
+
+fn default_debug_port() -> u16 {
+    DEFAULT_DEBUG_PORT
+}
+
+/// Default egress proxy: the configured ARTEX recording proxy, or its compose
+/// service name when nothing is configured.
+fn default_egress_proxy() -> String {
+    std::env::var(crate::config::EGRESS_PROXY_ENV)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| crate::config::DEFAULT_EGRESS_PROXY.to_string())
+}
+
+fn default_launch_timeout() -> u64 {
+    60
+}
+
+fn default_launch_attempts() -> usize {
+    3
+}
+
+/// Arguments for `mcp_uc_browser_stealth`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BrowserStealthArgs {
+    /// Session to harden; defaults to the most recent session.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// `navigator.languages`, most preferred first.
+    #[serde(default)]
+    pub languages: Option<Vec<String>>,
+    /// `navigator.vendor`.
+    #[serde(default)]
+    pub vendor: Option<String>,
+    /// `navigator.platform`.
+    #[serde(default)]
+    pub platform: Option<String>,
+    /// `UNMASKED_VENDOR_WEBGL` answer.
+    #[serde(default)]
+    pub webgl_vendor: Option<String>,
+    /// `UNMASKED_RENDERER_WEBGL` answer.
+    #[serde(default)]
+    pub webgl_renderer: Option<String>,
+    /// Apply the hairline rect fix.
+    #[serde(default = "default_true")]
+    pub fix_hairline: bool,
+    /// `document`, `new_documents`, or `both`.
+    #[serde(default = "default_install_mode")]
+    pub install_mode: String,
+    /// Read the patched values back after applying them.
+    #[serde(default = "default_true")]
+    pub probe: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_install_mode() -> String {
+    "both".to_string()
+}
+
+/// Arguments for `mcp_uc_navigate`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct NavigateArgs {
+    /// Session to drive; defaults to the most recent session.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// Destination URL.
+    pub url: String,
+    /// Seconds to wait for `document.readyState === "complete"`.
+    #[serde(default = "default_navigate_timeout")]
+    pub timeout_secs: u64,
+}
+
+fn default_navigate_timeout() -> u64 {
+    30
+}
+
+/// Arguments for `mcp_uc_screenshot`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ScreenshotArgs {
+    /// Session to capture; defaults to the most recent session.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// Write the PNG here instead of returning it inline.
+    #[serde(default)]
+    pub output_path: Option<String>,
+    /// Capture the full scrollable page rather than the viewport.
+    #[serde(default)]
+    pub full_page: bool,
+}
+
+/// Arguments for `mcp_uc_browser_close`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BrowserCloseArgs {
+    /// Session to close; every session is closed when omitted.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+/// Arguments for `mcp_uc_list_sessions`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ListSessionsArgs {
+    /// Include the resolved Chrome binary and profile root.
+    #[serde(default)]
+    pub include_config: bool,
+}
+
+/// Resolve the Chrome binary to launch.
+pub fn resolve_chrome_binary(state: &ServerState) -> ToolResult<PathBuf> {
+    if let Some(binary) = &state.config.chrome_binary {
+        if binary.is_file() {
+            return Ok(binary.clone());
+        }
+        return Err(UcMcpError::InvalidArgument(format!(
+            "UC_MCP_CHROME_BINARY points at {} which is not a file",
+            binary.display()
+        )));
+    }
+    uc_env::find_chrome_binary().ok_or_else(|| {
+        UcMcpError::Unsupported(
+            "no Chrome installation found; set UC_MCP_CHROME_BINARY to the executable".to_string(),
+        )
+    })
+}
+
+/// Generate a session id.
+fn new_session_id(rng: &mut StdRng) -> String {
+    format!(
+        "uc-{:016x}{:016x}",
+        rng.random::<u64>(),
+        rng.random::<u64>()
+    )
+}
+
+/// Pick a debugging port that is not already bound.
+fn choose_port(requested: u16) -> u16 {
+    if requested != 0 && !port_open(requested, PORT_PROBE_TIMEOUT) {
+        return requested;
+    }
+    find_free_port(&HashSet::new())
+}
+
+/// Launch Chrome, attach a CDP page session, and register it.
+pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<Value> {
+    if args.target_url.trim().is_empty() {
+        return Err(UcMcpError::InvalidArgument(
+            "target_url must not be empty".to_string(),
+        ));
+    }
+
+    let chrome_binary = resolve_chrome_binary(state)?;
+    let mut rng = StdRng::seed_from_u64(args.persona_seed.unwrap_or_else(rand::random));
+    let session_id = args
+        .session_id
+        .clone()
+        .unwrap_or_else(|| new_session_id(&mut rng));
+
+    let profile_dir = match &args.profile_path {
+        Some(path) if !path.trim().is_empty() => PathBuf::from(path),
+        _ => state.config.profile_dir_for(&session_id),
+    };
+    ensure_dir(&profile_dir)?;
+
+    let profile_directory = args
+        .profile_directory
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "Default".to_string());
+
+    let egress_proxy = Some(args.egress_proxy.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .or_else(|| state.config.egress_proxy.clone());
+
+    let port = choose_port(args.debug_port);
+
+    let mut extra_arguments: Vec<String> = Vec::new();
+    if let Some(proxy) = &egress_proxy {
+        extra_arguments.push(format!("--proxy-server={proxy}"));
+        // The ARTEX recording proxy terminates TLS with its own CA.
+        extra_arguments.push("--ignore-certificate-errors-spki-list=".to_string());
+    }
+    if let Some(user_agent) = &args.custom_user_agent {
+        if !user_agent.trim().is_empty() {
+            extra_arguments.push(format!("--user-agent={user_agent}"));
+        }
+    }
+    let extension_dirs: Vec<PathBuf> = args
+        .extension_dirs
+        .iter()
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    for directory in &extension_dirs {
+        // Branded Chrome 137+ ignores `--load-extension`; the flag is kept for
+        // older builds and the packages are loaded over CDP below.
+        extra_arguments.push(format!("--load-extension={}", directory.display()));
+    }
+    if !extension_dirs.is_empty() {
+        extra_arguments.extend(switchboard_arguments());
+    }
+
+    let options = LaunchOptions::new(chrome_binary.clone(), profile_dir.clone())
+        .with_profile_directory(profile_directory.clone())
+        .with_headless(args.headless_mode)
+        .with_start_url(args.target_url.clone())
+        .with_port(port)
+        .with_timeout(Duration::from_secs(args.timeout_secs))
+        .with_extra_arguments(extra_arguments);
+
+    let policy = RetryPolicy {
+        max_retries: args.max_attempts.max(1),
+        backoff: Duration::from_secs(2),
+        kill_existing: false,
+        prune_tabs: true,
+    };
+
+    let browser = launch_with_retries(&options, &policy).await?;
+    let resolved_port = browser.port();
+    let pid = browser.pid();
+
+    let mut cdp = CdpSession::attach(&browser, Some(&args.target_url)).await?;
+    let current_url = cdp.current_url().await.unwrap_or_default();
+    if !current_url.contains(&args.target_url) {
+        cdp.navigate(&args.target_url).await?;
+    }
+
+    // Branded Chrome 137+ refuses `--load-extension`, so unpacked packages are
+    // loaded through the `Extensions` domain once the browser is up.
+    let mut loaded_extensions: Vec<Value> = Vec::new();
+    if !extension_dirs.is_empty() {
+        match SolverSwitchboard::connect(resolved_port).await {
+            Ok(mut switchboard) => {
+                for directory in &extension_dirs {
+                    match switchboard.load_unpacked(directory, false).await {
+                        Ok(id) => loaded_extensions.push(json!({
+                            "directory": directory.display().to_string(),
+                            "id": id,
+                            "loaded": true,
+                        })),
+                        Err(error) => loaded_extensions.push(json!({
+                            "directory": directory.display().to_string(),
+                            "loaded": false,
+                            "error": error.to_string(),
+                        })),
+                    }
+                }
+            }
+            Err(error) => loaded_extensions.push(json!({
+                "loaded": false,
+                "error": format!("Extensions domain unavailable: {error}"),
+            })),
+        }
+    }
+
+    let hour = chrono::Utc::now()
+        .format("%H")
+        .to_string()
+        .parse()
+        .unwrap_or(0);
+    let persona = StealthPersonaGenerator::generate_seeded(
+        args.persona_seed.unwrap_or_else(rand::random),
+        hour,
+    );
+
+    let session = BrowserSession {
+        id: session_id.clone(),
+        browser,
+        cdp,
+        persona: persona.clone(),
+        rng,
+        target_url: args.target_url.clone(),
+        profile_dir: profile_dir.clone(),
+        profile_directory: profile_directory.clone(),
+        egress_proxy: egress_proxy.clone(),
+        stealth_installed: false,
+        stealth_script_id: None,
+        launched_at: chrono::Utc::now(),
+        calls: 0,
+    };
+    state.sessions.insert(session).await?;
+
+    let chrome_version = uc_env::chrome_major_version(&chrome_binary);
+
+    Ok(json!({
+        "session_id": session_id,
+        "target_url": args.target_url,
+        "debug_port": resolved_port,
+        "debug_port_requested": args.debug_port,
+        "debug_port_auto_selected": resolved_port != args.debug_port,
+        "pid": pid,
+        "profile_dir": profile_dir.display().to_string(),
+        "profile_directory": profile_directory,
+        "chrome_binary": chrome_binary.display().to_string(),
+        "chrome_major_version": chrome_version,
+        "headless": args.headless_mode,
+        "egress_proxy": egress_proxy,
+        "persona": persona,
+        "launch_attempts_allowed": policy.max_retries,
+        "extensions": loaded_extensions,
+    }))
+}
+
+/// Apply fingerprint patches to a live session.
+pub async fn stealth(state: &ServerState, args: BrowserStealthArgs) -> ToolResult<Value> {
+    let handle = state.sessions.resolve(args.session_id.as_deref()).await?;
+    let mut session = handle.lock().await;
+
+    let mut config = StealthConfig::default();
+    if let Some(languages) = &args.languages {
+        if !languages.is_empty() {
+            config.languages = languages.clone();
+        }
+    }
+    if let Some(vendor) = &args.vendor {
+        config.vendor = vendor.clone();
+    }
+    if let Some(platform) = &args.platform {
+        config.platform = platform.clone();
+    }
+    if let Some(webgl_vendor) = &args.webgl_vendor {
+        config.webgl_vendor = webgl_vendor.clone();
+    }
+    if let Some(webgl_renderer) = &args.webgl_renderer {
+        config.webgl_renderer = webgl_renderer.clone();
+    }
+    config.fix_hairline = args.fix_hairline;
+
+    let mode = args.install_mode.trim().to_ascii_lowercase();
+    let apply_now = matches!(mode.as_str(), "document" | "both");
+    let register = matches!(mode.as_str(), "new_documents" | "both");
+    if !apply_now && !register {
+        return Err(UcMcpError::InvalidArgument(format!(
+            "install_mode must be document, new_documents, or both (got '{}')",
+            args.install_mode
+        )));
+    }
+
+    let mut applied = false;
+    let mut script_id = None;
+    if apply_now {
+        applied = apply_stealth(&mut session.cdp, &config).await;
+    }
+    if register {
+        script_id = install_stealth_source(&mut session.cdp, &config).await;
+        if script_id.is_some() {
+            session.stealth_installed = true;
+            session.stealth_script_id = script_id.clone();
+        }
+    }
+
+    let probe = if args.probe {
+        probe_stealth(&mut session.cdp).await
+    } else {
+        None
+    };
+
+    Ok(json!({
+        "session_id": session.id,
+        "applied_to_current_document": applied,
+        "registered_for_new_documents": script_id.is_some(),
+        "script_id": script_id,
+        "config": {
+            "languages": config.languages,
+            "vendor": config.vendor,
+            "platform": config.platform,
+            "webgl_vendor": config.webgl_vendor,
+            "webgl_renderer": config.webgl_renderer,
+            "fix_hairline": config.fix_hairline,
+        },
+        "probe": probe,
+    }))
+}
+
+/// Navigate the attached page.
+pub async fn navigate(state: &ServerState, args: NavigateArgs) -> ToolResult<Value> {
+    if args.url.trim().is_empty() {
+        return Err(UcMcpError::InvalidArgument(
+            "url must not be empty".to_string(),
+        ));
+    }
+    let handle = state.sessions.resolve(args.session_id.as_deref()).await?;
+    let mut session = handle.lock().await;
+
+    session
+        .cdp
+        .navigate(&args.url)
+        .await
+        .map_err(|error| UcMcpError::Timeout(format!("navigating to {}: {error}", args.url)))?;
+
+    let ready = session
+        .cdp
+        .wait_for_ready_state("complete", Duration::from_secs(args.timeout_secs))
+        .await
+        .is_ok();
+    let url = session.cdp.current_url().await.unwrap_or_default();
+    let title = session.cdp.title().await.unwrap_or_default();
+
+    Ok(json!({
+        "session_id": session.id,
+        "requested_url": args.url,
+        "url": url,
+        "title": title,
+        "ready_state_complete": ready,
+    }))
+}
+
+/// Capture a PNG of the attached page.
+pub async fn screenshot(state: &ServerState, args: ScreenshotArgs) -> ToolResult<Value> {
+    let handle = state.sessions.resolve(args.session_id.as_deref()).await?;
+    let mut session = handle.lock().await;
+
+    if args.full_page {
+        session
+            .cdp
+            .call("Emulation.setDeviceMetricsOverride", json!({}))
+            .await
+            .ok();
+    }
+
+    let png = session
+        .cdp
+        .screenshot_png()
+        .await
+        .map_err(|error| UcMcpError::Browser(uc_browser::BrowserError::DevTools(error)))?;
+
+    let encoded = uc_browser::page::base64_encode(&png);
+    let mut payload = json!({
+        "session_id": session.id,
+        "bytes": png.len(),
+        "mime_type": "image/png",
+        "url": session.cdp.current_url().await.unwrap_or_default(),
+    });
+
+    if let Some(path) = &args.output_path {
+        if let Some(parent) = PathBuf::from(path).parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        std::fs::write(path, &png)?;
+        payload["output_path"] = json!(path);
+    } else {
+        payload["image_base64"] = json!(encoded);
+    }
+
+    Ok(payload)
+}
+
+/// Close one session, or every session.
+pub async fn close(state: &ServerState, args: BrowserCloseArgs) -> ToolResult<Value> {
+    match args.session_id {
+        Some(id) => {
+            let handle = state
+                .sessions
+                .remove(&id)
+                .await
+                .ok_or_else(|| UcMcpError::UnknownSession(id.clone()))?;
+            let mut session = handle.lock().await;
+            let killed = session.browser.kill();
+            Ok(json!({
+                "closed": [id],
+                "killed_processes": usize::from(killed),
+                "remaining_sessions": state.sessions.len().await,
+            }))
+        }
+        None => {
+            let drained = state.sessions.drain().await;
+            let mut closed = Vec::with_capacity(drained.len());
+            let mut killed = 0usize;
+            for handle in drained {
+                let mut session = handle.lock().await;
+                closed.push(session.id.clone());
+                if session.browser.kill() {
+                    killed += 1;
+                }
+            }
+            Ok(json!({
+                "closed": closed,
+                "killed_processes": killed,
+                "remaining_sessions": 0,
+            }))
+        }
+    }
+}
+
+/// List live sessions.
+pub async fn list_sessions(state: &ServerState, args: ListSessionsArgs) -> ToolResult<Value> {
+    let summaries = state.sessions.summaries().await;
+    let mut payload = json!({
+        "count": summaries.len(),
+        "max_sessions": state.sessions.max_sessions(),
+        "sessions": summaries,
+    });
+    if args.include_config {
+        payload["config"] = json!({
+            "profile_root": state.config.profile_root.display().to_string(),
+            "telemetry_db": state.config.telemetry_db.display().to_string(),
+            "egress_proxy": state.config.egress_proxy,
+            "settings_path": state.config.settings_path.as_ref().map(|path| path.display().to_string()),
+            "tool_timeout_secs": state.config.tool_timeout.as_secs(),
+        });
+    }
+    Ok(payload)
+}
+
+/// Borrow the session handle for a tool that needs it.
+pub async fn resolve_session(
+    state: &ServerState,
+    session_id: Option<&str>,
+) -> ToolResult<SessionHandle> {
+    state.sessions.resolve(session_id).await
+}
+
+/// Count one served call on a session.
+pub fn note_call(session: &mut BrowserSession) {
+    session.calls = session.calls.saturating_add(1);
+}
+
+/// Start a timer for a tool call.
+pub fn start_timer() -> Instant {
+    Instant::now()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_ids_are_unique_and_prefixed() {
+        let mut rng = StdRng::seed_from_u64(7);
+        let first = new_session_id(&mut rng);
+        let second = new_session_id(&mut rng);
+        assert!(first.starts_with("uc-"));
+        assert_eq!(first.len(), 35);
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn a_free_port_is_returned_unchanged() {
+        let port = find_free_port(&HashSet::new());
+        assert_eq!(choose_port(port), port);
+    }
+
+    #[test]
+    fn zero_requests_an_automatic_port() {
+        let chosen = choose_port(0);
+        assert!(chosen >= 15_000);
+    }
+}

@@ -1,0 +1,46 @@
+[package]
+name = "uc-mcp"
+description = "Model Context Protocol server exposing the UC-2 stealth browser engine to ARTEX-RAVERSE worker agents."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "uc-mcp"
+path = "src/main.rs"
+
+[lib]
+name = "uc_mcp"
+path = "src/lib.rs"
+
+[dependencies]
+uc-core = { path = "../../vendor/UC-2/rust/crates/uc-core" }
+uc-kernel = { path = "../../vendor/UC-2/rust/crates/uc-kernel" }
+uc-browser = { path = "../../vendor/UC-2/rust/crates/uc-browser" }
+uc-math = { path = "../../vendor/UC-2/rust/crates/uc-math" }
+uc-captcha = { path = "../../vendor/UC-2/rust/crates/uc-captcha" }
+uc-env = { path = "../../vendor/UC-2/rust/crates/uc-env" }
+uc-reporting = { path = "../../vendor/UC-2/rust/crates/uc-reporting" }
+uc-personas = { path = "../../vendor/UC-2/rust/crates/uc-personas" }
+
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+anyhow = { workspace = true }
+tokio = { workspace = true }
+rand = { workspace = true }
+chrono = { workspace = true }
+clap = { workspace = true }
+rmcp = { workspace = true }
+schemars = { workspace = true }
+axum = { workspace = true }
+rusqlite = { workspace = true }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
+tempfile = "3"
