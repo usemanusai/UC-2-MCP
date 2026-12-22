@@ -306,6 +306,63 @@ fn host_of(url: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
+/// Widget selectors and the response field each family writes its token into.
+///
+/// The image families have no page widget to probe, so they report neither and
+/// keep the previous "nothing left to solve" behaviour.
+fn widget_probe_script(kind: CaptchaKind) -> Option<String> {
+    let (widget, field) = match kind {
+        CaptchaKind::Recaptcha => (
+            r#".g-recaptcha, iframe[src*="recaptcha/api2"], iframe[src*="recaptcha/enterprise"]"#,
+            "g-recaptcha-response",
+        ),
+        CaptchaKind::Hcaptcha => (
+            r#".h-captcha, iframe[src*="hcaptcha.com"]"#,
+            "h-captcha-response",
+        ),
+        CaptchaKind::Turnstile => (
+            r#".cf-turnstile, iframe[src*="challenges.cloudflare.com"]"#,
+            "cf-turnstile-response",
+        ),
+        _ => return None,
+    };
+    let widget = format!("{widget:?}");
+    Some(format!(
+        "(() => {{ \
+           const widget = document.querySelector({widget}); \
+           const field = document.querySelector('textarea[name=\"{field}\"], input[name=\"{field}\"]'); \
+           return {{ widget: !!widget, token: !!(field && field.value) }}; \
+         }})()",
+    ))
+}
+
+/// Whether the page holds a widget of `kind`.
+async fn widget_present(session: &mut uc_browser::CdpSession, kind: CaptchaKind) -> bool {
+    probe_widget(session, kind).await.0
+}
+
+/// Whether the page holds a token a widget of `kind` already issued.
+async fn token_present(session: &mut uc_browser::CdpSession, kind: CaptchaKind) -> bool {
+    probe_widget(session, kind).await.1
+}
+
+async fn probe_widget(session: &mut uc_browser::CdpSession, kind: CaptchaKind) -> (bool, bool) {
+    let script = match widget_probe_script(kind) {
+        Some(script) => script,
+        None => return (false, false),
+    };
+    let value = match session.evaluate(&script, false).await {
+        Ok(value) => value,
+        Err(_) => return (false, false),
+    };
+    let widget = value
+        .get("widget")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let token = value.get("token").and_then(Value::as_bool).unwrap_or(false);
+    (widget, token)
+}
+
 /// Activate a solver extension and wait for it to clear the challenge.
 async fn resolve_via_extension(
     session: &mut crate::session::BrowserSession,
@@ -514,7 +571,16 @@ pub async fn resolve_challenge(
             settle_delay: Duration::from_secs(args.settle_delay_secs),
         };
         let outcome = solve_cloudflare_challenge(&mut session.cdp, &options).await;
-        let clear = outcome.is_clear();
+        // `is_clear` counts `NotDetected` as clear, which is right for a
+        // Cloudflare interstitial (no challenge left on the page) but wrong for
+        // a reCAPTCHA or hCaptcha widget: the Cloudflare detector never looks
+        // for those, so the answer would claim a solve that never happened.
+        let widget = widget_present(&mut session.cdp, kind).await;
+        let token = token_present(&mut session.cdp, kind).await;
+        let clear = match outcome {
+            SolveOutcome::NotDetected => !widget,
+            _ => outcome.is_clear() || token,
+        };
         steps.push(json!({
             "path": "in_browser",
             "detected": detected.map(|kind| kind.label()),
@@ -527,6 +593,8 @@ pub async fn resolve_challenge(
                 SolveOutcome::NotDetected => 0,
                 SolveOutcome::Solved { attempts } | SolveOutcome::Failed { attempts } => attempts,
             },
+            "widget_present": widget,
+            "token_present": token,
         }));
         if clear {
             return Ok(json!({
@@ -717,6 +785,28 @@ mod tests {
             task_type_for(ChallengeKind::CustomImage, None),
             TYPE_IMG_SELECT
         );
+    }
+
+    #[test]
+    fn each_widget_family_probes_its_own_selector_and_token_field() {
+        let recaptcha = widget_probe_script(CaptchaKind::Recaptcha).expect("recaptcha probe");
+        assert!(recaptcha.contains("g-recaptcha"));
+        assert!(recaptcha.contains("g-recaptcha-response"));
+
+        let hcaptcha = widget_probe_script(CaptchaKind::Hcaptcha).expect("hcaptcha probe");
+        assert!(hcaptcha.contains("h-captcha"));
+        assert!(hcaptcha.contains("h-captcha-response"));
+
+        let turnstile = widget_probe_script(CaptchaKind::Turnstile).expect("turnstile probe");
+        assert!(turnstile.contains("cf-turnstile"));
+        assert!(turnstile.contains("cf-turnstile-response"));
+    }
+
+    #[test]
+    fn image_families_have_no_widget_to_probe() {
+        assert!(widget_probe_script(CaptchaKind::ImageText).is_none());
+        assert!(widget_probe_script(CaptchaKind::ImageGrid).is_none());
+        assert!(widget_probe_script(CaptchaKind::Slider).is_none());
     }
 
     #[test]
