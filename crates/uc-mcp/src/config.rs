@@ -13,6 +13,14 @@ pub const SETTINGS_PATH_ENV: &str = "UC_SETTINGS_PATH";
 /// Environment variable naming the ARTEX recording proxy.
 pub const EGRESS_PROXY_ENV: &str = "ARTEX_EGRESS_PROXY_URL";
 
+/// Proxy variables ARTEX exports into a task's MCP container, highest first.
+///
+/// The runner sets these to the task's scoped egress proxy and the MCP server
+/// inherits them, so a containerised launch binds the right proxy without any
+/// per-task configuration.
+pub const CONTAINER_PROXY_ENVS: [&str; 4] =
+    ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"];
+
 /// Environment variable overriding the telemetry database path.
 pub const TELEMETRY_DB_ENV: &str = "UC_MCP_TELEMETRY_DB";
 
@@ -62,10 +70,7 @@ impl ServerConfig {
         let data_dir = default_data_dir();
         ServerConfig {
             settings_path: std::env::var_os(SETTINGS_PATH_ENV).map(PathBuf::from),
-            egress_proxy: std::env::var(EGRESS_PROXY_ENV)
-                .ok()
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty()),
+            egress_proxy: resolve_egress_proxy(),
             telemetry_db: std::env::var_os(TELEMETRY_DB_ENV)
                 .map(PathBuf::from)
                 .unwrap_or_else(|| data_dir.join("uc-mcp-telemetry.sqlite")),
@@ -91,6 +96,41 @@ impl ServerConfig {
     pub fn profile_dir_for(&self, session_id: &str) -> PathBuf {
         self.profile_root.join(session_id)
     }
+}
+
+/// Resolve the egress proxy a launch should bind.
+///
+/// `ARTEX_EGRESS_PROXY_URL` wins because it is explicit. Otherwise the task's
+/// scoped proxy is taken from the container environment: ARTEX exports it as
+/// `HTTP(S)_PROXY` and deliberately omits `ALL_PROXY`, because Chromium prefers
+/// `all_proxy` and cannot parse the `socks5h` scheme it carries.
+pub fn resolve_egress_proxy() -> Option<String> {
+    resolve_egress_proxy_from(|name| std::env::var(name).ok())
+}
+
+/// Resolve the egress proxy against an arbitrary variable lookup.
+///
+/// Split out so the precedence can be tested without mutating the process
+/// environment, which is shared with every other test in the binary.
+pub fn resolve_egress_proxy_from<F>(lookup: F) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let clean = |value: Option<String>| {
+        value
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+    };
+
+    if let Some(explicit) = clean(lookup(EGRESS_PROXY_ENV)) {
+        return Some(explicit);
+    }
+    for name in CONTAINER_PROXY_ENVS {
+        if let Some(value) = clean(lookup(name)) {
+            return Some(value);
+        }
+    }
+    None
 }
 
 /// Platform data directory, honouring `UC_DATA_DIR`.
@@ -149,6 +189,50 @@ mod tests {
             config.profile_dir_for("abc"),
             PathBuf::from("profiles").join("abc")
         );
+    }
+
+    fn lookup<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |name| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_string())
+        }
+    }
+
+    #[test]
+    fn an_explicit_egress_proxy_wins_over_the_container_proxy() {
+        let vars = lookup(&[
+            (EGRESS_PROXY_ENV, "http://explicit:8788"),
+            ("HTTP_PROXY", "http://task-proxy:3128"),
+        ]);
+        assert_eq!(
+            resolve_egress_proxy_from(vars).as_deref(),
+            Some("http://explicit:8788")
+        );
+    }
+
+    #[test]
+    fn the_container_proxy_is_used_when_nothing_explicit_is_set() {
+        let vars = lookup(&[("HTTPS_PROXY", "http://task-proxy:3128")]);
+        assert_eq!(
+            resolve_egress_proxy_from(vars).as_deref(),
+            Some("http://task-proxy:3128")
+        );
+    }
+
+    #[test]
+    fn https_wins_over_http_and_blank_values_are_skipped() {
+        let vars = lookup(&[("HTTPS_PROXY", "   "), ("HTTP_PROXY", "http://plain:3128")]);
+        assert_eq!(
+            resolve_egress_proxy_from(vars).as_deref(),
+            Some("http://plain:3128")
+        );
+    }
+
+    #[test]
+    fn no_proxy_variables_resolves_to_none() {
+        assert_eq!(resolve_egress_proxy_from(lookup(&[])), None);
     }
 
     #[test]

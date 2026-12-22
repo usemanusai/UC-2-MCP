@@ -1,0 +1,7 @@
+target
+.git
+**/*.sqlite
+**/*.sqlite-journal
+**/*.sqlite-wal
+.github
+scripts

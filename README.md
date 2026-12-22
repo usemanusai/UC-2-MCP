@@ -166,23 +166,64 @@ the `env` block of its `mcp_servers` row.
 
 ## ARTEX integration
 
-ARTEX stores MCP servers in its `mcp_servers` table and qualifies every tool as
-`mcp__<server>__<tool>`. Register the server with the name `uc-stealth-engine`:
+ARTEX runs stdio MCP servers as **per-task containers**, not as child processes
+of the worker. The container entrypoint is `artex-mcp-bridge`, which spawns this
+server and re-exposes its tools over a task-private socket. That means the
+deployment unit is a container image, not a binary path.
 
-```sql
-INSERT INTO mcp_servers (name, transport, command, args, env, enabled)
-VALUES (
-  'uc-stealth-engine',
-  'stdio',
-  '/workspace/UC-2/rust/target/release/uc-mcp',
-  '["--transport","stdio"]',
-  '{"RUST_LOG":"info","UC_SETTINGS_PATH":"/workspace/UC-2/engine/registry/settings.json"}',
-  true
-);
+**[docs/artex-deployment.md](docs/artex-deployment.md)** covers it end to end:
+building the image on top of ARTEX's MCP runtime, the runner profile, the panel
+registration, and what each container constraint means for a browser engine.
+
+The short version:
+
+```sh
+# base image, from the ARTEX-RAVERSE checkout
+docker build -f Dockerfile.mcp-rea --target runtime -t artex-mcp-runtime:local .
+
+# this repository, with the UC-2 submodule populated
+docker build -t artex-mcp-uc:local .
 ```
 
-Under that name the tools appear to the agent as
-`mcp__uc-stealth-engine__mcp_uc_browser_launch` and so on.
+```json
+{
+  "uc": {
+    "image": "artex-mcp-uc:local",
+    "command": "/usr/local/bin/uc-mcp",
+    "args": ["--transport", "stdio"],
+    "env": { "RUST_LOG": "info", "UC_MCP_MAX_SESSIONS": "2" },
+    "memory_mib": 4096
+  }
+}
+```
+
+Under the name `uc`, the tools reach the agent as `mcp__uc__mcp_uc_browser_launch`
+and so on.
+
+Three constraints shape the deployment:
+
+- **The rootfs is read-only.** Profiles and telemetry go to `/workspace`, which
+  the image sets through `UC_MCP_PROFILE_ROOT` and `UC_MCP_TELEMETRY_DB`.
+- **Capabilities are dropped**, so Chrome's namespace sandbox cannot start.
+  Launch with `headless_mode: true`, which adds `--no-sandbox`.
+- **The runner profile rejects credential-shaped env names** (`*_KEY`,
+  `*_TOKEN`, `*_PASSWORD`, `*_SECRET`), so captcha provider keys and BYOK
+  credentials cannot be supplied there. The secret-free extension resolvers and
+  the in-browser path still work.
+
+### Egress proxy
+
+ARTEX exports the task's scoped proxy as `HTTP_PROXY`/`HTTPS_PROXY` and omits
+`ALL_PROXY`, because Chromium prefers `all_proxy` and cannot parse the `socks5h`
+scheme it carries. The bridge passes the container environment through, so the
+server resolves its egress proxy in this order:
+
+1. `ARTEX_EGRESS_PROXY_URL`, when set explicitly
+2. `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY`, `http_proxy`
+3. `http://artex-egress-proxy:8788`, the compose service name
+
+Inside a task container the second step wins, so every launch binds that task's
+own proxy and its evidence lands in the right recording proxy.
 
 ### Anti-polling configuration
 
@@ -192,9 +233,9 @@ optional. They matter when a tool's name alone would mislead the classifier —
 polling streak.
 
 ```text
-ARTEX_ANTIPOLL_READ_TOOLS=mcp__uc-stealth-engine__mcp_uc_browser_stealth,mcp__uc-stealth-engine__mcp_uc_locate_element,mcp__uc-stealth-engine__mcp_uc_list_sessions
-ARTEX_ANTIPOLL_WAIT_TOOLS=mcp__uc-stealth-engine__mcp_uc_resolve_challenge
-ARTEX_ANTIPOLL_MUTATE_TOOLS=mcp__uc-stealth-engine__mcp_uc_interact_human,mcp__uc-stealth-engine__mcp_uc_navigate,mcp__uc-stealth-engine__mcp_uc_browser_launch
+ARTEX_ANTIPOLL_READ_TOOLS=mcp__uc__mcp_uc_browser_stealth,mcp__uc__mcp_uc_locate_element,mcp__uc__mcp_uc_list_sessions,mcp__uc__mcp_uc_list_solvers
+ARTEX_ANTIPOLL_WAIT_TOOLS=mcp__uc__mcp_uc_resolve_challenge
+ARTEX_ANTIPOLL_MUTATE_TOOLS=mcp__uc__mcp_uc_interact_human,mcp__uc__mcp_uc_navigate,mcp__uc__mcp_uc_browser_launch
 ```
 
 The values must be the **qualified** names. ARTEX matches these lists with
@@ -204,7 +245,7 @@ The values must be the **qualified** names. ARTEX matches these lists with
 ## Verification
 
 ```bash
-cargo test -p uc-mcp                                 # 42 unit tests
+cargo test -p uc-mcp                                 # 46 unit tests
 node scripts/mcp-smoke.js target/debug/uc-mcp        # 81 MCP conformance checks
 node scripts/mcp-browser-e2e.js target/debug/uc-mcp  # 33 real-browser checks
 node scripts/mcp-solver-e2e.js target/debug/uc-mcp   # 16 solver-extension checks
@@ -237,15 +278,21 @@ a description of the current repositories. Four points needed a decision:
    Chrome through raw CDP over `tokio-tungstenite` and verifies interaction
    geometry numerically in `uc-math`. Adding either crate would have created a
    second browser stack, so the existing one is used.
-3. **`ARTEX_MCP_SERVERS_JSON` does not exist.** ARTEX reads MCP servers from its
-   Postgres `mcp_servers` table. The SQL above is the real registration path.
+3. **`ARTEX_MCP_SERVERS_JSON` does not exist.** ARTEX stores MCP servers in its
+   Postgres `mcp_servers` table, and with the sandbox enabled the runner's
+   `mcp-profiles.json` is authoritative for execution — the database row only
+   names the server and binds it to an agent. Both are covered in
+   [docs/artex-deployment.md](docs/artex-deployment.md).
 4. **Tool names are not qualified by ARTEX as `mcp_uc_*`.** ARTEX prefixes
    `mcp__<server>__`, so the anti-polling lists must use the qualified form.
 
-A fifth gap is not in the specification at all: branded Chrome 137+ ignores
+Two gaps are not in the specification at all. Branded Chrome 137+ ignores
 `--load-extension`, so the extension resolvers only work through
-`Extensions.loadUnpacked`. That is wired in, but it is the kind of thing a
-launch-flag-only design would have shipped broken.
+`Extensions.loadUnpacked`. And the specification assumes a binary path, while
+ARTEX runs stdio MCP servers as per-task containers with a read-only rootfs,
+dropped capabilities, and a 128 MB home tmpfs — all of which a browser engine has
+to be configured around. Both are handled, but a launch-flag-only design would
+have shipped broken on the first.
 
 The tool names and input schemas from section 5 of the specification are
 implemented verbatim, with `session_id` added as an optional field on every tool
