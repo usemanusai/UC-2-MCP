@@ -1,0 +1,328 @@
+#!/usr/bin/env node
+// End-to-end MCP conformance check for the uc-mcp server.
+//
+// Speaks the same wire protocol ARTEX uses: newline-delimited JSON-RPC over
+// STDIO, `initialize` then `notifications/initialized`, then `tools/list` and
+// `tools/call`. Exits non-zero on the first protocol violation.
+
+const { spawn } = require("node:child_process");
+const path = require("node:path");
+
+const binary = process.argv[2];
+if (!binary) {
+  console.error("usage: node scripts/mcp-smoke.js <path-to-uc-mcp>");
+  process.exit(2);
+}
+
+const child = spawn(binary, ["--transport", "stdio"], {
+  stdio: ["pipe", "pipe", "pipe"],
+  env: { ...process.env, RUST_LOG: "warn" },
+});
+
+let buffer = "";
+const pending = new Map();
+let nextId = 1;
+let stderr = "";
+
+child.stderr.on("data", (chunk) => {
+  stderr += chunk.toString();
+});
+
+child.stdout.on("data", (chunk) => {
+  buffer += chunk.toString();
+  let index;
+  while ((index = buffer.indexOf("\n")) >= 0) {
+    const line = buffer.slice(0, index).trim();
+    buffer = buffer.slice(index + 1);
+    if (!line) continue;
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch (error) {
+      fail(`server wrote a non-JSON line: ${line.slice(0, 200)}`);
+      continue;
+    }
+    if (message.id !== undefined && pending.has(message.id)) {
+      const { resolve } = pending.get(message.id);
+      pending.delete(message.id);
+      resolve(message);
+    }
+  }
+});
+
+function fail(message) {
+  console.error(`FAIL: ${message}`);
+  if (stderr.trim()) console.error(`--- server stderr ---\n${stderr}`);
+  child.kill();
+  process.exit(1);
+}
+
+function send(method, params) {
+  const id = nextId++;
+  const payload = { jsonrpc: "2.0", id, method, params };
+  child.stdin.write(`${JSON.stringify(payload)}\n`);
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    setTimeout(() => {
+      if (pending.has(id)) {
+        pending.delete(id);
+        reject(new Error(`timed out waiting for ${method}`));
+      }
+    }, 60000);
+  });
+}
+
+function notify(method, params) {
+  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
+}
+
+function textOf(result) {
+  return (result.content || [])
+    .filter((block) => block.type === "text")
+    .map((block) => block.text)
+    .join("");
+}
+
+const checks = [];
+function check(name, condition, detail) {
+  checks.push({ name, ok: Boolean(condition), detail });
+  if (!condition) fail(`${name}${detail ? ` (${detail})` : ""}`);
+  console.log(`ok  ${name}`);
+}
+
+(async () => {
+  const init = await send("initialize", {
+    protocolVersion: "2025-11-25",
+    capabilities: {},
+    clientInfo: { name: "uc-mcp-smoke", version: "1.0.0" },
+  });
+  check("initialize returns a result", init.result, JSON.stringify(init.error));
+  check(
+    "server identifies itself as uc-mcp-server 2.0.0",
+    init.result.serverInfo.name === "uc-mcp-server" &&
+      init.result.serverInfo.version === "2.0.0",
+    JSON.stringify(init.result.serverInfo)
+  );
+  check(
+    "server advertises the tools capability",
+    init.result.capabilities.tools !== undefined
+  );
+  check("server sends instructions", typeof init.result.instructions === "string");
+
+  notify("notifications/initialized", {});
+
+  const list = await send("tools/list", {});
+  const tools = list.result.tools;
+  check("tools/list returns tools", Array.isArray(tools) && tools.length > 0);
+  check("fourteen tools are registered", tools.length === 14, `got ${tools.length}`);
+
+  const expected = [
+    "mcp_uc_browser_launch",
+    "mcp_uc_browser_stealth",
+    "mcp_uc_locate_element",
+    "mcp_uc_extract_accessibility_tree",
+    "mcp_uc_interact_human",
+    "mcp_uc_resolve_challenge",
+    "mcp_uc_configure_proxy",
+    "mcp_uc_seed_session",
+    "mcp_uc_list_solvers",
+    "mcp_uc_export_telemetry",
+    "mcp_uc_navigate",
+    "mcp_uc_screenshot",
+    "mcp_uc_browser_close",
+    "mcp_uc_list_sessions",
+  ];
+  const names = tools.map((tool) => tool.name);
+  for (const name of expected) {
+    check(`tool ${name} is registered`, names.includes(name));
+  }
+  for (const tool of tools) {
+    check(
+      `tool ${tool.name} has an object input schema`,
+      tool.inputSchema && tool.inputSchema.type === "object",
+      JSON.stringify(tool.inputSchema)
+    );
+    check(`tool ${tool.name} has a description`, Boolean(tool.description));
+  }
+
+  const launchSchema = tools.find((tool) => tool.name === "mcp_uc_browser_launch").inputSchema;
+  check(
+    "launch schema requires target_url",
+    Array.isArray(launchSchema.required) && launchSchema.required.includes("target_url"),
+    JSON.stringify(launchSchema.required)
+  );
+  check(
+    "launch schema defaults debug_port to 9222",
+    launchSchema.properties.debug_port &&
+      launchSchema.properties.debug_port.default === 9222,
+    JSON.stringify(launchSchema.properties.debug_port)
+  );
+  check(
+    "launch schema defaults egress_proxy to the ARTEX proxy",
+    launchSchema.properties.egress_proxy &&
+      launchSchema.properties.egress_proxy.default === "http://artex-egress-proxy:8788",
+    JSON.stringify(launchSchema.properties.egress_proxy)
+  );
+
+  const locateSchema = tools.find((tool) => tool.name === "mcp_uc_locate_element").inputSchema;
+  check(
+    "locate schema enumerates the four element types",
+    JSON.stringify(locateSchema.properties.element_type.enum) ===
+      JSON.stringify(["input_field", "action_button", "navigation_link", "custom_element"]),
+    JSON.stringify(locateSchema.properties.element_type.enum)
+  );
+
+  const interactSchema = tools.find((tool) => tool.name === "mcp_uc_interact_human").inputSchema;
+  check(
+    "interact schema enumerates click, type, scroll",
+    JSON.stringify(interactSchema.properties.action.enum) ===
+      JSON.stringify(["click", "type", "scroll"]),
+    JSON.stringify(interactSchema.properties.action.enum)
+  );
+
+  const challengeSchema = tools.find(
+    (tool) => tool.name === "mcp_uc_resolve_challenge"
+  ).inputSchema;
+  check(
+    "challenge schema enumerates the three challenge types",
+    JSON.stringify(challengeSchema.properties.challenge_type.enum) ===
+      JSON.stringify([
+        "standard_verification",
+        "interactive_challenge",
+        "custom_image",
+      ]),
+    JSON.stringify(challengeSchema.properties.challenge_type.enum)
+  );
+
+  const solvers = await send("tools/call", {
+    name: "mcp_uc_list_solvers",
+    arguments: {},
+  });
+  check("list_solvers succeeds", solvers.result && !solvers.result.isError);
+  const solverPayload = JSON.parse(textOf(solvers.result));
+  check(
+    "the solver catalogue has eight entries",
+    solverPayload.catalogue_size === 8,
+    String(solverPayload.catalogue_size)
+  );
+  const slugs = solverPayload.solvers.map((solver) => solver.slug);
+  for (const slug of [
+    "raptor-recaptcha",
+    "raptor-turnstile",
+    "captcha-helper",
+    "captchax",
+    "blazcaptcha",
+    "auto-captcha-llm",
+    "autofill-aims",
+    "universal-captcha-detector",
+  ]) {
+    check(`solver ${slug} is in the catalogue`, slugs.includes(slug));
+  }
+  check(
+    "the catalogue reports eight CAPTCHA families",
+    Object.keys(solverPayload.captcha_kinds).length === 8,
+    JSON.stringify(Object.keys(solverPayload.captcha_kinds))
+  );
+  check(
+    "hCaptcha is reported as uncovered by extensions",
+    solverPayload.uncovered_kinds.includes("hcaptcha"),
+    JSON.stringify(solverPayload.uncovered_kinds)
+  );
+  check(
+    "reCAPTCHA is covered by the Raptor solver",
+    solverPayload.captcha_kinds.recaptcha.includes("raptor-recaptcha"),
+    JSON.stringify(solverPayload.captcha_kinds.recaptcha)
+  );
+  check(
+    "the AIMS solver is scoped to its host",
+    solverPayload.solvers.find((solver) => solver.slug === "autofill-aims").host_patterns
+      .includes("aims.iith.ac.in")
+  );
+
+  // A read-only call that needs no browser.
+  const sessions = await send("tools/call", {
+    name: "mcp_uc_list_sessions",
+    arguments: { include_config: true },
+  });
+  check("list_sessions succeeds", sessions.result && !sessions.result.isError);
+  const sessionPayload = JSON.parse(textOf(sessions.result));
+  check("list_sessions reports zero sessions", sessionPayload.count === 0);
+  check(
+    "list_sessions reports the telemetry database",
+    typeof sessionPayload.config.telemetry_db === "string"
+  );
+
+  // A real filesystem mutation through a real UC-2 crate.
+  const profileDir = path.join(process.env.TEMP || "/tmp", `uc-mcp-smoke-${Date.now()}`);
+  const seeded = await send("tools/call", {
+    name: "mcp_uc_seed_session",
+    arguments: { profile_path: profileDir, profile_directory: "Default" },
+  });
+  check("seed_session succeeds", seeded.result && !seeded.result.isError);
+  const seedPayload = JSON.parse(textOf(seeded.result));
+  check("seed_session wrote Preferences", seedPayload.prefs_written === true);
+  check(
+    "seed_session reports the preferences path",
+    seedPayload.prefs_path.endsWith("Preferences"),
+    seedPayload.prefs_path
+  );
+
+  // Telemetry must have recorded both calls.
+  const exportPath = path.join(profileDir, "telemetry.json");
+  const exported = await send("tools/call", {
+    name: "mcp_uc_export_telemetry",
+    arguments: { output_path: exportPath, format: "json", include_captcha_stats: true },
+  });
+  check("export_telemetry succeeds", exported.result && !exported.result.isError);
+  const exportPayload = JSON.parse(textOf(exported.result));
+  check("export_telemetry wrote rows", exportPayload.rows >= 2, `rows=${exportPayload.rows}`);
+  check(
+    "export_telemetry includes the CAPTCHA summary",
+    typeof exportPayload.captcha_summary === "string"
+  );
+
+  // Caller mistakes must surface as JSON-RPC invalid_params, not silence.
+  const badSession = await send("tools/call", {
+    name: "mcp_uc_navigate",
+    arguments: { session_id: "does-not-exist", url: "https://example.com" },
+  });
+  check(
+    "an unknown session is an invalid_params error",
+    badSession.error && badSession.error.code === -32602,
+    JSON.stringify(badSession.error)
+  );
+
+  const badAction = await send("tools/call", {
+    name: "mcp_uc_interact_human",
+    arguments: { action: "hover" },
+  });
+  check(
+    "an unknown action is an invalid_params error",
+    badAction.error && badAction.error.code === -32602,
+    JSON.stringify(badAction.error)
+  );
+
+  const missingArg = await send("tools/call", {
+    name: "mcp_uc_browser_launch",
+    arguments: {},
+  });
+  // rmcp reports schema violations as a tool-level error result, which is what
+  // ARTEX renders; either shape is a rejection.
+  const missingText = missingArg.error
+    ? missingArg.error.message
+    : textOf(missingArg.result || {});
+  check(
+    "a missing required argument is rejected",
+    Boolean(missingArg.error) || missingArg.result.isError === true,
+    JSON.stringify(missingArg)
+  );
+  check(
+    "the rejection names the missing field",
+    missingText.includes("target_url"),
+    missingText
+  );
+
+  console.log(`\n${checks.length} checks passed`);
+  child.kill();
+  process.exit(0);
+})().catch((error) => fail(error.message));

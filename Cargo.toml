@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = ["crates/uc-mcp"]
+# The UC-2 submodule is its own workspace. Excluding it keeps its crates out of
+# this workspace's member set so their `workspace = true` inheritance resolves
+# against `vendor/UC-2/rust/Cargo.toml` instead of this manifest.
+exclude = ["vendor"]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2021"
+license = "MIT"
+authors = ["UC Engineering"]
+repository = "https://github.com/usemanusai/uc-2-mcp"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+anyhow = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "net", "io-util", "signal"] }
+rand = "0.9"
+chrono = { version = "0.4", features = ["clock"] }
+clap = { version = "4", features = ["derive"] }
+rmcp = { version = "3.17", features = ["server", "macros", "transport-io", "transport-streamable-http-server"] }
+schemars = "1"
+axum = "0.8"
+rusqlite = { version = "0.37", features = ["bundled", "chrono", "serde_json"] }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
