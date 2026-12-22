@@ -60,12 +60,33 @@ pub enum UcMcpError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 
+    /// Filesystem failure against a named path.
+    ///
+    /// A bare `io error: Permission denied` tells an operator nothing about
+    /// which mount is misconfigured, and the container constraints ARTEX
+    /// applies make that the most likely failure at startup.
+    #[error("io error at {path}: {source}")]
+    IoAt {
+        /// Path the failed operation targeted.
+        path: String,
+        /// Underlying failure.
+        source: std::io::Error,
+    },
+
     /// JSON encoding or decoding failure.
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
 }
 
 impl UcMcpError {
+    /// Attach a path to a filesystem failure.
+    pub fn io_at(path: impl AsRef<std::path::Path>, source: std::io::Error) -> Self {
+        UcMcpError::IoAt {
+            path: path.as_ref().display().to_string(),
+            source,
+        }
+    }
+
     /// Whether the caller can fix this by changing its request.
     pub fn is_caller_error(&self) -> bool {
         matches!(

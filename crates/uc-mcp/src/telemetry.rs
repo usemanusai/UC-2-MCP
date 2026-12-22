@@ -124,7 +124,8 @@ impl TelemetryStore {
         let path = path.into();
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| UcMcpError::io_at(parent, error))?;
             }
         }
         let pool = DatabasePool::new(path.clone(), 2);

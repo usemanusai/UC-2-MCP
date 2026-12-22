@@ -507,10 +507,11 @@ pub async fn screenshot(state: &ServerState, args: ScreenshotArgs) -> ToolResult
     if let Some(path) = &args.output_path {
         if let Some(parent) = PathBuf::from(path).parent() {
             if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| crate::error::UcMcpError::io_at(parent, error))?;
             }
         }
-        std::fs::write(path, &png)?;
+        std::fs::write(path, &png).map_err(|error| crate::error::UcMcpError::io_at(path, error))?;
         payload["output_path"] = json!(path);
     } else {
         payload["image_base64"] = json!(encoded);

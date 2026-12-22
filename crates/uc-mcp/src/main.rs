@@ -52,8 +52,7 @@ struct Cli {
     list_tools: bool,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     let cli = Cli::parse();
     init_tracing();
 
@@ -65,7 +64,7 @@ async fn main() -> Result<()> {
     }
 
     let mut config = ServerConfig::from_env();
-    if let Some(settings) = cli.settings {
+    if let Some(settings) = cli.settings.clone() {
         config.settings_path = Some(settings.into());
     }
 
@@ -79,6 +78,26 @@ async fn main() -> Result<()> {
         tracing::info!("[uc-mcp] settings document: {}", path.display());
     }
 
+    if let Some(home) = uc_mcp::config::ensure_writable_home(&config.profile_root) {
+        tracing::warn!(
+            "[uc-mcp] HOME was not writable; Chrome will use {}",
+            home.display()
+        );
+    }
+
+    if let Some(no_proxy) = uc_mcp::config::ensure_loopback_no_proxy() {
+        tracing::info!("[uc-mcp] NO_PROXY extended to {no_proxy} for loopback DevTools traffic");
+    }
+
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("could not start the async runtime")?
+        .block_on(serve(cli, config))
+}
+
+/// Build the shared state and serve the selected transport.
+async fn serve(cli: Cli, config: ServerConfig) -> Result<()> {
     let state = ServerState::new(config)
         .await
         .context("could not initialise the MCP server state")?;

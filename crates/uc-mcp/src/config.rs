@@ -169,6 +169,108 @@ pub fn ensure_dir(path: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(path)
 }
 
+/// Point `HOME` at a directory Chrome can write to.
+///
+/// Chrome keeps its crash database and XDG state under `HOME`. ARTEX mounts a
+/// 128 MB tmpfs at `/home/exec` that is owned by root, so a container running as
+/// the image's unprivileged uid cannot create those directories: Chrome aborts
+/// with `chrome_crashpad_handler: --database is required` before it ever opens
+/// its DevTools port, and the launch surfaces only as a port timeout.
+///
+/// The profile root is always writable because every session creates its
+/// profile there, so it is the fallback. Returns the directory that replaced
+/// `HOME`, or `None` when `HOME` was already usable.
+///
+/// Call this before the async runtime starts: it mutates the process
+/// environment, which is only sound while the process is single-threaded.
+pub fn ensure_writable_home(profile_root: &Path) -> Option<PathBuf> {
+    let current = std::env::var_os("HOME").map(PathBuf::from);
+    if let Some(home) = &current {
+        if is_writable_dir(home) {
+            return None;
+        }
+    }
+
+    let fallback = profile_root.join("home");
+    if !is_writable_dir(&fallback) {
+        tracing::warn!(
+            "[uc-mcp] neither HOME ({}) nor {} is writable; Chrome may fail to start",
+            current
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|| "unset".to_string()),
+            fallback.display()
+        );
+        return None;
+    }
+
+    std::env::set_var("HOME", &fallback);
+    Some(fallback)
+}
+
+/// Whether `path` can be created and written to.
+fn is_writable_dir(path: &Path) -> bool {
+    if std::fs::create_dir_all(path).is_err() {
+        return false;
+    }
+    let probe = path.join(".uc-mcp-write-probe");
+    match std::fs::create_dir(&probe) {
+        Ok(()) => {
+            let _ = std::fs::remove_dir(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Hosts that must never be reached through the task's egress proxy.
+const LOOPBACK_HOSTS: [&str; 2] = ["127.0.0.1", "localhost"];
+
+/// Add loopback to `NO_PROXY` so the DevTools client bypasses the egress proxy.
+///
+/// ARTEX exports `HTTP_PROXY`/`HTTPS_PROXY` into the MCP container and reqwest
+/// honours them by default — including for the DevTools endpoint on
+/// `127.0.0.1`, which then fails with `cdp error in connect: HTTP error: 500`.
+/// Chrome bypasses loopback implicitly; the CDP client needs `NO_PROXY` to do
+/// the same. Returns the value written, or `None` when it already covered
+/// loopback.
+///
+/// Call this before the async runtime starts: it mutates the process
+/// environment, which is only sound while the process is single-threaded.
+pub fn ensure_loopback_no_proxy() -> Option<String> {
+    let current = std::env::var("NO_PROXY")
+        .or_else(|_| std::env::var("no_proxy"))
+        .unwrap_or_default();
+    let value = extend_no_proxy(&current)?;
+    std::env::set_var("NO_PROXY", &value);
+    std::env::set_var("no_proxy", &value);
+    Some(value)
+}
+
+/// Append any missing loopback host to a `NO_PROXY` value.
+///
+/// Returns `None` when the value already covers loopback, so the caller can
+/// skip rewriting the environment.
+pub fn extend_no_proxy(current: &str) -> Option<String> {
+    let mut entries: Vec<String> = current
+        .split(',')
+        .map(|entry| entry.trim().to_string())
+        .filter(|entry| !entry.is_empty())
+        .collect();
+
+    let missing: Vec<&str> = LOOPBACK_HOSTS
+        .iter()
+        .copied()
+        .filter(|host| !entries.iter().any(|entry| entry == host))
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+
+    entries.extend(missing.into_iter().map(str::to_string));
+    Some(entries.join(","))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,5 +343,62 @@ mod tests {
         assert_eq!(env_usize("UC_MCP_TEST_BAD"), None);
         assert_eq!(env_u64("UC_MCP_TEST_BAD"), None);
         std::env::remove_var("UC_MCP_TEST_BAD");
+    }
+
+    #[test]
+    fn a_writable_directory_passes_the_write_probe() {
+        let root = std::env::temp_dir().join(format!("uc-mcp-probe-{}", std::process::id()));
+        assert!(is_writable_dir(&root));
+        assert!(root.is_dir());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_path_under_a_regular_file_is_not_writable() {
+        let file = std::env::temp_dir().join(format!("uc-mcp-file-{}", std::process::id()));
+        std::fs::write(&file, b"x").expect("write probe file");
+        assert!(!is_writable_dir(&file.join("child")));
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn a_writable_home_is_left_alone() {
+        let home = std::env::temp_dir().join(format!("uc-mcp-home-{}", std::process::id()));
+        std::fs::create_dir_all(&home).expect("create home");
+        let previous = std::env::var_os("HOME");
+        std::env::set_var("HOME", &home);
+
+        let profiles = home.join("profiles");
+        assert_eq!(ensure_writable_home(&profiles), None);
+        assert_eq!(
+            std::env::var_os("HOME"),
+            Some(home.clone().into_os_string())
+        );
+        assert!(!profiles.join("home").exists());
+
+        match previous {
+            Some(value) => std::env::set_var("HOME", value),
+            None => std::env::remove_var("HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn loopback_is_added_to_an_empty_no_proxy() {
+        assert_eq!(extend_no_proxy("").as_deref(), Some("127.0.0.1,localhost"));
+    }
+
+    #[test]
+    fn existing_no_proxy_entries_are_preserved() {
+        assert_eq!(
+            extend_no_proxy("internal.svc, 127.0.0.1").as_deref(),
+            Some("internal.svc,127.0.0.1,localhost")
+        );
+    }
+
+    #[test]
+    fn a_no_proxy_that_already_covers_loopback_is_left_alone() {
+        assert_eq!(extend_no_proxy("localhost,127.0.0.1"), None);
+        assert_eq!(extend_no_proxy("127.0.0.1,localhost,internal.svc"), None);
     }
 }
