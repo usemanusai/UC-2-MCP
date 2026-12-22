@@ -48,10 +48,6 @@ pub enum UcMcpError {
     #[error("kernel error: {0}")]
     Kernel(#[from] uc_kernel::KernelError),
 
-    /// Numerical engine failure.
-    #[error("math error: {0}")]
-    Math(#[from] uc_math::MathError),
-
     /// Reporting failure.
     #[error("reporting error: {0}")]
     Reporting(#[from] uc_reporting::ReportingError),

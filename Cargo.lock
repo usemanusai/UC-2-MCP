@@ -3080,7 +3080,6 @@ dependencies = [
  "uc-core",
  "uc-env",
  "uc-kernel",
- "uc-math",
  "uc-personas",
  "uc-reporting",
 ]
