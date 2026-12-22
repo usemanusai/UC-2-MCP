@@ -1,0 +1,79 @@
+# syntax=docker/dockerfile:1
+#
+# Container image for the uc-mcp server, for ARTEX-RAVERSE task-scoped stdio MCP.
+#
+# ARTEX runs a stdio MCP server inside a per-task container whose entrypoint is
+# `artex-mcp-bridge`. The image therefore has to derive from ARTEX's own MCP
+# runtime target, which supplies the bridge and the exec wrapper, and then add
+# Chrome plus the uc-mcp binary.
+#
+# Build the base first, from the ARTEX-RAVERSE checkout:
+#
+#   docker build -f Dockerfile.mcp-rea --target runtime -t artex-mcp-runtime:local .
+#
+# Then build this image from a checkout that has the UC-2 submodule populated:
+#
+#   git clone --recurse-submodules https://github.com/usemanusai/UC-2-MCP.git
+#   docker build -t artex-mcp-uc:local .
+#
+# See docs/artex-deployment.md for the runner profile and registration.
+
+ARG ARTEX_MCP_RUNTIME=artex-mcp-runtime:local
+
+# ---------------------------------------------------------------------------
+# Build the server binary.
+# ---------------------------------------------------------------------------
+FROM rust:1.100.1-bookworm AS build
+
+WORKDIR /src
+
+# rusqlite bundles SQLite and tree-sitter builds C sources, so a C toolchain and
+# cmake are required. They stay in this stage.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential cmake pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+# The UC-2 engine is a git submodule; the build context must have it populated.
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY crates ./crates
+COPY vendor ./vendor
+
+RUN cargo build --release -p uc-mcp \
+    && strip target/release/uc-mcp
+
+# ---------------------------------------------------------------------------
+# Runtime: ARTEX's MCP base plus Chrome and the server.
+# ---------------------------------------------------------------------------
+FROM ${ARTEX_MCP_RUNTIME} AS runtime
+
+USER root
+
+# Google Chrome from Google's own repository, so every shared library it needs
+# is resolved by the package rather than guessed at here.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+    && install -d -m 0755 /usr/share/keyrings \
+    && curl -fsSL https://dl.google.com/linux/linux_signing_key.pub \
+        | gpg --dearmor -o /usr/share/keyrings/google-chrome.gpg \
+    && printf 'deb [arch=%s signed-by=/usr/share/keyrings/google-chrome.gpg] http://dl.google.com/linux/chrome/deb/ stable main\n' \
+        "$(dpkg --print-architecture)" > /etc/apt/sources.list.d/google-chrome.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends google-chrome-stable \
+    && rm -rf /var/lib/apt/lists/*
+
+# The server binary lives in the image, never in a writable task directory.
+COPY --from=build /src/target/release/uc-mcp /usr/local/bin/uc-mcp
+
+# ARTEX runs MCP containers as 10001:10001 with a read-only rootfs. Chrome needs
+# a writable home for its crash database; /home/exec is the tmpfs ARTEX mounts
+# for exactly this.
+ENV HOME=/home/exec \
+    UC_MCP_PROFILE_ROOT=/workspace/.uc-mcp/profiles \
+    UC_MCP_TELEMETRY_DB=/workspace/.uc-mcp/telemetry.sqlite \
+    RUST_LOG=info
+
+USER 10001:10001
+WORKDIR /workspace
+
+# The bridge supplies the entrypoint; this is only the default for a manual run.
+ENTRYPOINT ["/usr/local/bin/uc-mcp", "--transport", "stdio"]

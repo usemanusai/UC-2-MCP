@@ -1,0 +1,192 @@
+# Deploying uc-mcp into ARTEX-RAVERSE
+
+ARTEX does not launch a stdio MCP server directly. With `ARTEX_SANDBOX=required`
+it runs one container per task and MCP name, whose entrypoint is
+`/usr/local/bin/artex-mcp-bridge`. The bridge spawns the configured command,
+speaks MCP to it over pipes, and re-exposes its tools over a task-private Unix
+socket. See `docs/MCP-CONTAINERS.md` in the ARTEX-RAVERSE repository.
+
+That model shapes everything below: the image must contain the bridge, the
+server, and Chrome, and it runs under constraints a normal desktop launch never
+sees.
+
+## 1. Build the images
+
+The base image comes from ARTEX-RAVERSE. It supplies `artex-mcp-bridge` and
+`artex-exec-wrap`:
+
+```sh
+cd /path/to/ARTEX-RAVERSE
+docker build -f Dockerfile.mcp-rea --target runtime -t artex-mcp-runtime:local .
+```
+
+Then build this repository's image on top of it. The build context must have the
+UC-2 submodule populated, because the crate graph compiles the engine from
+source:
+
+```sh
+git clone --recurse-submodules https://github.com/usemanusai/UC-2-MCP.git
+cd UC-2-MCP
+docker build -t artex-mcp-uc:local .
+```
+
+For production, pin both images by digest. The runner never pulls images on
+demand, so they must already exist on its Docker engine.
+
+## 2. Register the runner profile
+
+The runner reads `ARTEX_MCP_PROFILES_FILE` at startup. The profile — not the
+database row — is authoritative for sandboxed execution:
+
+```json
+{
+  "uc": {
+    "image": "artex-mcp-uc:local",
+    "command": "/usr/local/bin/uc-mcp",
+    "args": ["--transport", "stdio"],
+    "env": {
+      "RUST_LOG": "info",
+      "UC_MCP_MAX_SESSIONS": "2",
+      "UC_MCP_TOOL_TIMEOUT_SECS": "300"
+    },
+    "memory_mib": 4096
+  }
+}
+```
+
+Mount it read-only and recreate the runner:
+
+```yaml
+services:
+  artex-runner:
+    environment:
+      ARTEX_MCP_PROFILES_FILE: /etc/artex/mcp-profiles.json
+    volumes:
+      - /srv/artex/mcp-profiles.json:/etc/artex/mcp-profiles.json:ro
+```
+
+`memory_mib: 4096` is deliberate. Chrome needs roughly 300 MB per renderer plus
+the profile cache, and the container's memory limit is the whole budget — there
+is no swap.
+
+## 3. Register the server in the panel
+
+Insert the row, or use the MCP management page:
+
+```sql
+INSERT INTO mcp_servers (name, transport, command, args, env, enabled)
+VALUES (
+  'uc',
+  'stdio',
+  '/usr/local/bin/uc-mcp',
+  '["--transport","stdio"]',
+  '{"RUST_LOG":"info"}',
+  true
+);
+```
+
+The name must match the profile key (`uc`). Then bind it to the agent through the
+existing MCP visibility settings. Tools are discovered on the first task run —
+Global Refresh cannot see task-local tools without a task, and standalone chat
+without a task context never starts a container.
+
+Under the name `uc`, the tools reach the agent as `mcp__uc__mcp_uc_browser_launch`
+and so on.
+
+## 4. Anti-polling configuration
+
+ARTEX classifies `mcp__*` tools automatically, so these overrides are optional.
+They matter because `mcp_uc_resolve_challenge` blocks for tens of seconds and
+must not count as a polling streak:
+
+```text
+ARTEX_ANTIPOLL_READ_TOOLS=mcp__uc__mcp_uc_browser_stealth,mcp__uc__mcp_uc_locate_element,mcp__uc__mcp_uc_list_sessions,mcp__uc__mcp_uc_list_solvers
+ARTEX_ANTIPOLL_WAIT_TOOLS=mcp__uc__mcp_uc_resolve_challenge
+ARTEX_ANTIPOLL_MUTATE_TOOLS=mcp__uc__mcp_uc_interact_human,mcp__uc__mcp_uc_navigate,mcp__uc__mcp_uc_browser_launch
+```
+
+The values must be the **qualified** names. ARTEX matches these lists with
+`strings.EqualFold` against the full `mcp__server__tool` string, so a bare
+`mcp_uc_resolve_challenge` never matches.
+
+## 5. What the container constraints mean
+
+| Constraint | Consequence |
+| :--- | :--- |
+| `ReadonlyRootfs: true` | The server writes only to `/workspace`. The image sets `UC_MCP_PROFILE_ROOT=/workspace/.uc-mcp/profiles` and `UC_MCP_TELEMETRY_DB=/workspace/.uc-mcp/telemetry.sqlite` for that reason. |
+| `/home/exec` is a 128 MB tmpfs | Too small for a Chrome profile, which is why the profile root is not left at its default under `$HOME`. |
+| `/tmp` is a 128 MB tmpfs, `noexec` | `--disable-dev-shm-usage` is already passed, so Chrome uses `/tmp` instead of `/dev/shm`. Keep one or two sessions per container. |
+| `CapDrop: ALL`, `no-new-privileges` | Chrome's namespace sandbox cannot start. Launch with `headless_mode: true`, which makes the kernel add `--no-sandbox`. A headed launch will fail. |
+| `PidsLimit: 256` | One Chrome instance uses roughly 20–40 processes. Fine for one or two sessions; not for eight. |
+| `NanoCpus: 2` | Serialise work per task. Human-timed interaction is wall-clock bound, not CPU bound, so this is workable. |
+| Task-scoped network | The container reaches the internet only through the task's egress proxy. |
+| Profile env rejects `*_KEY`, `*_TOKEN`, `*_PASSWORD`, `*_SECRET` | Captcha provider keys and BYOK credentials **cannot** be supplied through the runner profile. See below. |
+
+### Egress proxy
+
+ARTEX exports the task's scoped proxy as `HTTP_PROXY`/`HTTPS_PROXY` and
+deliberately omits `ALL_PROXY`, because Chromium prefers `all_proxy` and cannot
+parse the `socks5h` scheme it carries.
+
+The bridge spawns the server with the container environment plus the profile
+environment, so `HTTP_PROXY` is visible to `uc-mcp`. The server resolves its
+egress proxy in this order:
+
+1. `ARTEX_EGRESS_PROXY_URL`, when set explicitly
+2. `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY`, `http_proxy`
+3. `http://artex-egress-proxy:8788`, the compose service name
+
+Inside a task container the second step wins, so every launch binds the task's
+own proxy without per-task configuration. Evidence then lands in that task's
+recording proxy and binds to its exploration graph.
+
+### Credentials
+
+The runner profile rejects credential-shaped environment names, so
+`UC_CAPTCHA_API_KEY`, `UC_AI_API_KEY`, `UC_AIMS_PASSWORD` and friends cannot be
+set there. That leaves the extension resolvers that need no secrets —
+`raptor-recaptcha`, `raptor-turnstile`, `captcha-helper`, `captchax`,
+`blazcaptcha`, `universal-captcha-detector` — plus the in-browser path.
+
+If you need the provider API path or the BYOK solver inside ARTEX, the key has to
+reach the process another way: bake it into an image layer you control, or mount
+a settings document and point `UC_SETTINGS_PATH` at it. Do not put it in the
+profile JSON.
+
+## 6. Verify
+
+Start a task and call `mcp_uc_list_sessions` with `include_config: true`. It
+reports the resolved profile root, telemetry database, and egress proxy, which is
+the fastest way to confirm the container wiring:
+
+```json
+{
+  "count": 0,
+  "config": {
+    "profile_root": "/workspace/.uc-mcp/profiles",
+    "telemetry_db": "/workspace/.uc-mcp/telemetry.sqlite",
+    "egress_proxy": "http://artex-proxy-<task>:3128"
+  }
+}
+```
+
+Then launch and confirm Chrome came up:
+
+```
+mcp_uc_browser_launch { "target_url": "https://example.com", "headless_mode": true }
+```
+
+A successful call returns a `session_id`, a `debug_port`, and a `pid`. If it
+fails with `no Chrome installation found`, the image is missing
+`google-chrome-stable`; if it fails at the DevTools handshake, the container is
+out of memory or PIDs.
+
+## 7. What is not covered here
+
+- **The image has not been built or run.** Docker was unavailable on the machine
+  where this was written, so the Dockerfile follows ARTEX's documented
+  requirements but its first build is unverified.
+- **No live CAPTCHA was solved** through this deployment. The extension
+  activation path is verified locally; solving against a real challenge is not.
+- **Kubernetes is not supported** by ARTEX's task-scoped MCP runtime; it returns
+  an explicit error.

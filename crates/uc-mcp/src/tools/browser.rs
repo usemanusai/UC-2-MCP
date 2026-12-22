@@ -75,13 +75,10 @@ fn default_debug_port() -> u16 {
     DEFAULT_DEBUG_PORT
 }
 
-/// Default egress proxy: the configured ARTEX recording proxy, or its compose
-/// service name when nothing is configured.
+/// Default egress proxy: the configured ARTEX recording proxy, the task's
+/// scoped container proxy, or the compose service name when neither is set.
 fn default_egress_proxy() -> String {
-    std::env::var(crate::config::EGRESS_PROXY_ENV)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+    crate::config::resolve_egress_proxy()
         .unwrap_or_else(|| crate::config::DEFAULT_EGRESS_PROXY.to_string())
 }
 
