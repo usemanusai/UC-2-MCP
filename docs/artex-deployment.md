@@ -292,6 +292,23 @@ does — the deciding variable is the egress IP, not the browser mode. The same
 page clears immediately for a real browser on a residential connection, which
 proves the WAF rule and the lab are correct.
 
+A capture of the interstitial, and what `mcp_uc_resolve_challenge` reports when
+it cannot clear it:
+
+![Managed challenge detection](assets/challenge.gif)
+
+```json
+{"resolved": false,
+ "steps": [
+   {"path": "in_browser", "detected": "interstitial", "outcome": "failed", "attempts": 5},
+   {"path": "extension", "activated": false, "error": "no loaded extension handles recaptcha"},
+   {"path": "claude_proxy_bridge", "healthy": false},
+   {"path": "provider_api", "service": "capsolver", "error": "no API key"}]}
+```
+
+Every path is reported with its own outcome, so an operator can see which one to
+fix rather than reading a single "failed".
+
 So: launch with `headless_mode: false` (a managed challenge is a real browser
 check, and headful is the closer match), and route the task through a
 residential or mobile egress with `mcp_uc_configure_proxy` or the profile's
