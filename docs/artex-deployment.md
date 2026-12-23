@@ -162,6 +162,43 @@ through the proxy and the launch failed with `cdp error in connect: HTTP error:
 500`. The server therefore adds `127.0.0.1` and `localhost` to `NO_PROXY` at
 startup, preserving any entries already there.
 
+### Solver extensions
+
+The eight Chrome Web Store resolvers are the solving path. `mcp_uc_seed_session`
+with `solver_slugs` downloads each CRX from the Chrome Web Store, unpacks it,
+injects the force-on settings and pins it in the profile; `mcp_uc_browser_launch`
+loads the unpacked directories; `mcp_uc_resolve_challenge` with
+`resolution: "extension"` activates the matching one and waits for a token.
+
+That download is ordinary HTTPS egress, so the task's scope must allow the two
+hosts it touches:
+
+```text
+clients2.google.com
+clients2.googleusercontent.com
+```
+
+The first serves the CRX endpoint and answers with a redirect to the second.
+Without them the install fails with `Chrome Web Store download for
+<slug> failed` and the egress audit shows `decision: "deny"` for
+`clients2.google.com`. The egress proxy reloads a task's scope on a delay, so a
+host added while the task is running may still be denied for the first few
+seconds.
+
+The CAPTCHA widgets themselves load from their own origins, which need the same
+treatment when a task is scoped to one site:
+
+```text
+challenges.cloudflare.com   Turnstile
+www.google.com              reCAPTCHA
+www.gstatic.com             reCAPTCHA assets
+js.hcaptcha.com             hCaptcha
+```
+
+Give the extension path room. On the 2-CPU container cap the reCAPTCHA model
+needs more than the 90-second default: `extension_timeout_secs: 180` solved
+reCAPTCHA, and Turnstile cleared inside 120 seconds.
+
 ### Credentials
 
 The runner profile rejects credential-shaped environment names, so
