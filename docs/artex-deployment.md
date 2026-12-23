@@ -93,6 +93,21 @@ without a task context never starts a container.
 Under the name `uc`, the tools reach the agent as `mcp__uc__mcp_uc_browser_launch`
 and so on.
 
+### Writing files from a tool
+
+The task workspace root (`/workspace`) is owned by `root:root` with mode `0755`,
+while the MCP container runs as uid 10001. Only the per-intent subdirectories
+(`/workspace/i<N>`, `/workspace/main`) are group-writable. A tool that writes to
+an absolute path under `/workspace` therefore fails:
+
+```
+io error at /workspace/fingerprint.png: Permission denied (os error 13)
+```
+
+Pass a relative path (`fingerprint.png`) or a path inside the intent directory.
+`UC_MCP_PROFILE_ROOT` and `UC_MCP_TELEMETRY_DB` are unaffected: the runner
+creates `.uc-mcp/` itself and hands it to uid 10001.
+
 ## 4. Anti-polling configuration
 
 ARTEX classifies `mcp__*` tools automatically, so these overrides are optional.
