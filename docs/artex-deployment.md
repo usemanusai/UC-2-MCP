@@ -335,9 +335,22 @@ ARTEX_EGRESS_PROXY_URL=http://172.17.0.1:8899
 ```
 
 The proxy requires `Proxy-Authorization: Basic`, because a tunnelled port with
-no authentication is an open relay. Chromium sends the credentials when they are
-part of the proxy URL, so pass `http://user:<token>@172.17.0.1:8899` as the
-`egress_proxy` argument to `mcp_uc_browser_launch` instead of the bare host.
+no authentication is an open relay. **Chrome's `--proxy-server` flag rejects
+credentials in the URL** — passing `http://user:<token>@172.17.0.1:8899` fails
+the navigation with `net::ERR_NO_SUPPORTED_PROXIES`, and there is no flag that
+supplies proxy credentials instead. So a proxy the browser reaches directly has
+to run without auth, and the protection has to come from where it listens:
+
+```sh
+# Bound to the Docker bridge gateway, so only containers on that bridge can
+# reach it. Short-lived, and never on a tunnelled public port.
+node scripts/residential-egress-proxy.js --port 8899 --host 172.17.0.1 --allow-no-auth
+```
+
+Keep `--token` for the tunnelled case, where the listener is on a public
+interface and something other than the browser is speaking to it. `--allow-no-auth`
+refuses to start without an explicit flag, so the open-relay default is still a
+deliberate choice rather than an accident.
 
 Keep the tunnel up for the duration of a task: when it drops, the task's egress
 drops with it and the audit log shows the denials.
