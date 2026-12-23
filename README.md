@@ -58,9 +58,9 @@ The lab, with the target pages these clips run against:
 | :--- | :--- |
 | **Real Chrome, not a headless shell** | Launches branded Chrome with stealth flags and an isolated profile, headless or headful under `Xvfb`. |
 | **Fingerprint patches** | Rewrites `navigator`, WebGL, canvas and audio surfaces before the page's own scripts run. |
-| **Human-shaped input** | Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling. |
-| **Element resolution that survives redesigns** | Explicit selector, then a 510-selector heuristic corpus, then DOM tree search. |
-| **Challenge handling with a paper trail** | In-browser solving, then eight Chrome Web Store resolvers, then a Claude OCR bridge, then provider APIs — each path reports its own outcome. |
+| **Human-shaped input** | Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling, drawn from a 200-personality catalogue. |
+| **Element resolution that survives redesigns** | Explicit selector, then a 9,936-selector heuristic corpus, then DOM tree search. |
+| **Challenge handling with a paper trail** | In-browser solving, a local CPU OCR tier for text CAPTCHAs, eight Chrome Web Store resolvers, a Claude OCR bridge, then provider APIs — each path reports its own outcome. |
 | **Egress control** | Proxy rotation, residential ASN validation, and a per-task recording proxy. |
 | **Evidence** | PNG screenshots and a SQLite tool-call ledger, exportable as JSON or CSV. |
 
@@ -70,10 +70,10 @@ The lab, with the target pages these clips run against:
 | :--- | :--- |
 | `mcp_uc_browser_launch` | Starts Chrome with stealth flags, an isolated profile, and the egress proxy; attaches a CDP page session. |
 | `mcp_uc_browser_stealth` | Applies the navigator/WebGL/canvas/audio patches to the current document and every later one. |
-| `mcp_uc_locate_element` | Three-tier resolution: explicit selector, 510-selector corpus, DOM tree search. |
+| `mcp_uc_locate_element` | Three-tier resolution: explicit selector, 9,936-selector corpus, DOM tree search. |
 | `mcp_uc_extract_accessibility_tree` | Returns the page's accessibility node graph. |
 | `mcp_uc_interact_human` | Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling. |
-| `mcp_uc_resolve_challenge` | In-browser solving, the Claude OCR proxy bridge, then provider APIs. |
+| `mcp_uc_resolve_challenge` | In-browser solving, the local CPU OCR tier, the eight solver extensions, the Claude OCR bridge, then provider APIs. |
 | `mcp_uc_configure_proxy` | Loads and rotates proxies, validates residential ASN quality, reports the egress binding. |
 | `mcp_uc_seed_session` | Writes Chrome `Preferences`, downloads and installs solver packages, prepares an isolated profile. |
 | `mcp_uc_list_solvers` | Lists the eight solver extensions with their capabilities, host scopes, and required credentials. |
@@ -123,6 +123,26 @@ workaround stopped working in Chrome 139. The supported path is
 and loads every `extension_dirs` entry after Chrome is up, reporting the
 resulting IDs under `extensions`.
 
+### Local OCR tier
+
+Text CAPTCHAs are read on the CPU before any paid path is tried. UC-2 ships an
+OCR tier that runs over a stdin/stdout command contract, so
+`mcp_uc_resolve_challenge` captures the CAPTCHA image, reads it locally, types
+the answer, and submits — no API call, no credits. It runs before the solver
+extensions in `resolution: "auto"`, and `resolution: "ocr"` forces it.
+
+It needs the Python OCR dependencies, which are optional:
+
+```sh
+pip install -r vendor/UC-2/requirements-ocr.txt   # RapidOCR on ONNX Runtime
+```
+
+Without them the tier reports `"error": "the OCR tier returned no reading above
+its confidence floor"` and the switchboard moves on to the next path, so the
+integration is inert rather than broken. The step reports the text it read and
+its score, and marks `typed` once the answer is in the field — it does not claim
+the target accepted it.
+
 ## Session model
 
 MCP calls are independent messages, so a launched browser has to outlive the
@@ -147,7 +167,7 @@ flowchart LR
   end
   subgraph UC2["UC-2 crates"]
   B["uc-browser<br/>Chrome kernel and CDP"];
-  K["uc-kernel<br/>510-selector corpus"];
+  K["uc-kernel<br/>9,936-selector corpus"];
   M["uc-math and uc-personas<br/>interaction models"];
   C["uc-captcha<br/>solver switchboard"];
   E["uc-env<br/>profile seeding"];
@@ -184,6 +204,10 @@ the `env` block of its `mcp_servers` row.
 | `UC_MCP_CHROME_BINARY` | discovered | Chrome executable. |
 | `UC_MCP_MAX_SESSIONS` | `8` | Concurrent browser ceiling. |
 | `UC_MCP_TOOL_TIMEOUT_SECS` | `300` | Per-call deadline. |
+| `UC_OCR_ENABLED` | `true` | Local CPU OCR tier for text CAPTCHAs. |
+| `UC_OCR_COMMAND` | `python -m ai_captcha.ocr_cli --stdin --json` | OCR child command. |
+| `UC_OCR_MIN_CONFIDENCE` | `0.62` | Reading below this is discarded. |
+| `UC_OCR_MODE` | `line` | `line` for single-line text, `detect` for layout. |
 | `UC_CAPTCHA_SERVICE` | `capsolver` | Default challenge provider. |
 | `UC_CAPTCHA_API_KEY` | unset | Provider API key. |
 | `RUST_LOG` | `info` | Log filter; logs go to stderr so STDIO stays clean. |
@@ -201,6 +225,9 @@ the `env` block of its `mcp_servers` row.
 - **Image-grid CAPTCHAs are covered by extensions.** When one loads but produces
   no token, `skills/captcha-vision-solve/` lets the agent's own vision model
   classify the tiles and click them by coordinate.
+- **The local OCR tier needs its Python dependencies.** Without
+  `requirements-ocr.txt` installed it reports no reading and the switchboard
+  falls through to the next path.
 - **Provider solving needs a key.** The `provider` path is inert without
   `UC_CAPTCHA_API_KEY`, and ARTEX's runner profile rejects credential-shaped
   environment names, so keys come through `solver_secrets` per call.
@@ -285,7 +312,7 @@ The values must be the **qualified** names. ARTEX matches these lists with
 ## Development
 
 ```bash
-cargo test -p uc-mcp                                 # 46 unit tests
+cargo test -p uc-mcp                                 # 57 unit tests
 node scripts/mcp-smoke.js target/debug/uc-mcp        # 81 MCP conformance checks
 node scripts/mcp-browser-e2e.js target/debug/uc-mcp  # 33 real-browser checks
 node scripts/mcp-solver-e2e.js target/debug/uc-mcp   # 16 solver-extension checks
