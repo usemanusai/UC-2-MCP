@@ -324,6 +324,45 @@ part of the proxy URL, so pass `http://user:<token>@172.17.0.1:8899` as the
 Keep the tunnel up for the duration of a task: when it drops, the task's egress
 drops with it and the audit log shows the denials.
 
+### Free residential egress, without your own connection
+
+If the deployment must not egress from the operator's own line, the only
+zero-cost source of real residential IPs is a provider's free trial. Several
+sell prepaid gigabytes and hand out a trial allowance with no card:
+
+| Provider | Trial | Requirements |
+| :--- | :--- | :--- |
+| QuantumProxies.io | 100 MB residential, 5 days | verified email + SMS |
+| TrueProxies | 1 hour, unlimited at 10 Mbps | no card |
+| KUJO Proxy | 100 MB residential or 80 MB mobile, 3 days | email only, Windows client |
+
+100 MB is roughly a few thousand HTML page loads, which is enough to prove a
+target accepts the IPs and to run a task end to end. It is a test allowance, not
+a deployment: the trial stops when the volume or the days run out.
+
+Wire one in with `mcp_uc_configure_proxy`, which takes authenticated entries:
+
+```jsonc
+{ "name": "mcp_uc_configure_proxy",
+  "arguments": {
+    "proxies": ["http://user:pass@gateway.provider.example:1000"],
+    "mode": "rotating",
+    "validate_asn": true
+  } }
+```
+
+`mode: "rotating"` picks a different entry per request; `static` keeps insertion
+order. `validate_asn` probes each entry's ASN and reports whether it is
+residential, which is the check that matters — a provider's "residential" pool
+can still hand out hosting ranges.
+
+For a sticky session across a login flow, most providers encode the session in
+the password field (`session-abc123`), so keep `mode: "static"` and one entry.
+
+Beyond the trial, residential traffic is billed per gigabyte and browser work is
+cheap by that measure — a task that loads a few hundred pages moves a few
+megabytes. That is a cost decision for the operator, not a technical one.
+
 ### Credentials
 
 The runner profile rejects credential-shaped environment names, so
