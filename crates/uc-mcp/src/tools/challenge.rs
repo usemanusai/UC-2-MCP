@@ -367,17 +367,72 @@ async fn probe_widget(session: &mut uc_browser::CdpSession, kind: CaptchaKind) -
     (widget, token)
 }
 
+/// Wire name for the in-browser solver's own verdict.
+fn solver_label(outcome: SolveOutcome) -> &'static str {
+    match outcome {
+        SolveOutcome::NotDetected => "not_detected",
+        SolveOutcome::Solved { .. } => "solved",
+        SolveOutcome::Failed { .. } => "failed",
+    }
+}
+
+/// Whether the in-browser path cleared the page, and what to report for it.
+///
+/// The solver's verdict is not the last word: a Turnstile widget can issue its
+/// token after the click loop has given up, and the Cloudflare detector never
+/// looks at reCAPTCHA or hCaptcha at all. The measured token and widget state
+/// decide the outcome, and the solver's own verdict is reported beside it as
+/// `solver_outcome` so a disagreement stays visible.
+///
+/// The image families have no widget to probe and no Cloudflare interstitial, so
+/// this path cannot tell whether the page is clear and never claims it is.
+fn in_browser_verdict(
+    kind: CaptchaKind,
+    outcome: SolveOutcome,
+    widget: bool,
+    token: bool,
+) -> (bool, &'static str) {
+    let solver = solver_label(outcome);
+    if widget_probe_script(kind).is_none() {
+        return (false, solver);
+    }
+    let clear = token || (!widget && outcome.is_clear());
+    let label = if !clear {
+        solver
+    } else if token || solver == "solved" {
+        "solved"
+    } else {
+        "not_detected"
+    };
+    (clear, label)
+}
+
+/// Note attached to an extension step for a family the page cannot verify.
+fn unverifiable_family_note(kind: CaptchaKind) -> Option<&'static str> {
+    widget_probe_script(kind).is_none().then_some(
+        "this family has no widget or token to read back, so the extension's answer \
+         cannot be verified from the page",
+    )
+}
+
 /// Poll until the challenge clears, the token appears, or `timeout` elapses.
 ///
 /// `detect_challenge` only knows Cloudflare's interstitial and Turnstile, so a
 /// reCAPTCHA or hCaptcha page reads as "no challenge" on the first poll and the
 /// wait would end before the extension had a chance to run. The widget probe is
 /// what keeps the loop honest for every family.
+///
+/// The image families have neither a widget nor a token to read back, so the
+/// loop cannot tell whether the extension's answer was accepted and reports no
+/// clear rather than claiming one it never measured.
 async fn poll_for_clear(
     session: &mut crate::session::BrowserSession,
     kind: CaptchaKind,
     timeout: Duration,
 ) -> (bool, bool, bool, u32) {
+    if widget_probe_script(kind).is_none() {
+        return (false, false, false, 0);
+    }
     let deadline = std::time::Instant::now() + timeout;
     let mut cleared = false;
     let mut polls = 0u32;
@@ -482,7 +537,7 @@ async fn resolve_via_extension(
         if operator_loaded {
             let (cleared, widget_seen, token_seen, polls) =
                 poll_for_clear(session, kind, timeout).await;
-            return json!({
+            let mut step = json!({
                 "path": "extension",
                 "activated": true,
                 "captcha_kind": kind.as_str(),
@@ -499,6 +554,10 @@ async fn resolve_via_extension(
                 "token_present": token_seen,
                 "polls": polls,
             });
+            if let Some(note) = unverifiable_family_note(kind) {
+                step["note"] = json!(note);
+            }
+            return step;
         }
         let recommended = select_solver(kind, host, pinned).map(|solver| solver.slug);
         return json!({
@@ -544,7 +603,7 @@ async fn resolve_via_extension(
     // Give the extension time to act, then check whether the challenge cleared.
     let (cleared, widget_seen, token_seen, polls) = poll_for_clear(session, kind, timeout).await;
 
-    json!({
+    let mut step = json!({
         "path": "extension",
         "activated": true,
         "captcha_kind": kind.as_str(),
@@ -564,7 +623,11 @@ async fn resolve_via_extension(
         "widget_present": widget_seen,
         "token_present": token_seen,
         "polls": polls,
-    })
+    });
+    if let Some(note) = unverifiable_family_note(kind) {
+        step["note"] = json!(note);
+    }
+    step
 }
 
 /// Tag the text-CAPTCHA image and its answer field so they can be addressed by
@@ -829,24 +892,14 @@ pub async fn resolve_challenge(
             settle_delay: Duration::from_secs(args.settle_delay_secs),
         };
         let outcome = solve_cloudflare_challenge(&mut session.cdp, &options).await;
-        // `is_clear` counts `NotDetected` as clear, which is right for a
-        // Cloudflare interstitial (no challenge left on the page) but wrong for
-        // a reCAPTCHA or hCaptcha widget: the Cloudflare detector never looks
-        // for those, so the answer would claim a solve that never happened.
         let widget = widget_present(&mut session.cdp, kind).await;
         let token = token_present(&mut session.cdp, kind).await;
-        let clear = match outcome {
-            SolveOutcome::NotDetected => !widget,
-            _ => outcome.is_clear() || token,
-        };
+        let (clear, label) = in_browser_verdict(kind, outcome, widget, token);
         let mut step = json!({
             "path": "in_browser",
             "detected": detected.map(|kind| kind.label()),
-            "outcome": match outcome {
-                SolveOutcome::NotDetected => "not_detected",
-                SolveOutcome::Solved { .. } => "solved",
-                SolveOutcome::Failed { .. } => "failed",
-            },
+            "outcome": label,
+            "solver_outcome": solver_label(outcome),
             "attempts": match outcome {
                 SolveOutcome::NotDetected => 0,
                 SolveOutcome::Solved { attempts } | SolveOutcome::Failed { attempts } => attempts,
@@ -864,6 +917,14 @@ pub async fn resolve_challenge(
                  managed challenge: it clears on browser and egress reputation, not on a solve. \
                  Check the egress IP's ASN first (a datacenter range is scored as a bot), then \
                  retry with headless_mode=false and a residential proxy."
+            );
+        }
+        // The Cloudflare solver only knows its own two challenges, so a
+        // reCAPTCHA or hCaptcha widget is left for the extension path.
+        if !clear && detected.is_none() && widget {
+            step["hint"] = json!(
+                "the Cloudflare solver does not handle this family: the widget is still on \
+                 the page with no token, so the extension, OCR, or provider path has to clear it."
             );
         }
         steps.push(step);
@@ -1102,6 +1163,88 @@ mod tests {
         assert!(widget_probe_script(CaptchaKind::ImageText).is_none());
         assert!(widget_probe_script(CaptchaKind::ImageGrid).is_none());
         assert!(widget_probe_script(CaptchaKind::Slider).is_none());
+    }
+
+    #[test]
+    fn a_token_that_arrives_after_the_solver_gave_up_is_reported_as_solved() {
+        // The Turnstile widget issued its token after the click loop gave up:
+        // the page is solved even though the solver's own verdict was `failed`.
+        let (clear, label) = in_browser_verdict(
+            CaptchaKind::Turnstile,
+            SolveOutcome::Failed { attempts: 2 },
+            true,
+            true,
+        );
+        assert!(clear);
+        assert_eq!(label, "solved");
+        assert_eq!(solver_label(SolveOutcome::Failed { attempts: 2 }), "failed");
+    }
+
+    #[test]
+    fn a_widget_with_no_token_is_not_reported_as_clear() {
+        for kind in [
+            CaptchaKind::Recaptcha,
+            CaptchaKind::Hcaptcha,
+            CaptchaKind::Turnstile,
+        ] {
+            let (clear, label) = in_browser_verdict(kind, SolveOutcome::NotDetected, true, false);
+            assert!(!clear, "{}", kind.as_str());
+            assert_eq!(label, "not_detected", "{}", kind.as_str());
+        }
+    }
+
+    #[test]
+    fn a_widget_that_already_holds_a_token_is_clear_for_every_family() {
+        for kind in [
+            CaptchaKind::Recaptcha,
+            CaptchaKind::Hcaptcha,
+            CaptchaKind::Turnstile,
+        ] {
+            let (clear, label) = in_browser_verdict(kind, SolveOutcome::NotDetected, true, true);
+            assert!(clear, "{}", kind.as_str());
+            assert_eq!(label, "solved", "{}", kind.as_str());
+        }
+    }
+
+    #[test]
+    fn a_cleared_interstitial_is_solved_and_a_persisting_one_failed() {
+        let (clear, label) = in_browser_verdict(
+            CaptchaKind::Turnstile,
+            SolveOutcome::Solved { attempts: 1 },
+            false,
+            false,
+        );
+        assert!(clear);
+        assert_eq!(label, "solved");
+
+        let (clear, label) = in_browser_verdict(
+            CaptchaKind::Turnstile,
+            SolveOutcome::Failed { attempts: 5 },
+            false,
+            false,
+        );
+        assert!(!clear);
+        assert_eq!(label, "failed");
+    }
+
+    #[test]
+    fn image_families_never_claim_a_clear_from_the_in_browser_path() {
+        for kind in [
+            CaptchaKind::ImageText,
+            CaptchaKind::ImageGrid,
+            CaptchaKind::NumericText,
+            CaptchaKind::Slider,
+        ] {
+            let (clear, label) = in_browser_verdict(kind, SolveOutcome::NotDetected, false, false);
+            assert!(!clear, "{}", kind.as_str());
+            assert_eq!(label, "not_detected", "{}", kind.as_str());
+            assert!(
+                unverifiable_family_note(kind).is_some(),
+                "{}",
+                kind.as_str()
+            );
+        }
+        assert!(unverifiable_family_note(CaptchaKind::Turnstile).is_none());
     }
 
     #[test]

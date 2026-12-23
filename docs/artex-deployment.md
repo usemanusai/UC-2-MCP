@@ -307,7 +307,10 @@ it cannot clear it:
 ```
 
 Every path is reported with its own outcome, so an operator can see which one to
-fix rather than reading a single "failed".
+fix rather than reading a single "failed". The in-browser step carries the
+measured `outcome` beside the solver's own `solver_outcome`: a Turnstile widget
+that issues its token after the click loop has given up reads as `solved` with
+`solver_outcome: "failed"`, instead of contradicting `resolved: true`.
 
 So: launch with `headless_mode: false` (a managed challenge is a real browser
 check, and headful is the closer match), and route the task through a
