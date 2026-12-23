@@ -1004,8 +1004,8 @@ pub async fn resolve_challenge(
                         break;
                     }
                 }
-                let deadline = std::time::Instant::now()
-                    + Duration::from_secs(args.settle_delay_secs.max(15));
+                let deadline =
+                    std::time::Instant::now() + Duration::from_secs(args.settle_delay_secs.max(15));
                 while std::time::Instant::now() < deadline {
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     if detect_challenge(&mut session.cdp).await.is_none()
