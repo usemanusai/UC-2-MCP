@@ -643,14 +643,24 @@ async fn resolve_via_ocr(session: &mut uc_browser::CdpSession) -> Value {
     let reading = match tier.read(&png) {
         Some(reading) => reading,
         None => {
+            // "No reading" covers two very different causes: a genuine low
+            // confidence, and an engine that is not installed at all. UC-2's
+            // tier folds both into `None`, and the second one is silent —
+            // rapidocr ships without onnxruntime, so a plain
+            // `pip install rapidocr` produces a backend that cannot import.
+            // Name both possibilities rather than leaving an operator to
+            // rediscover which one they hit.
             return json!({
                 "path": "ocr",
                 "enabled": true,
                 "image_found": true,
                 "image_bytes": png.len(),
                 "text": null,
-                "error": "the OCR tier returned no reading above its confidence floor",
-            })
+                "error": "the OCR tier returned no reading",
+                "hint": "either the reading fell below the confidence floor (lower UC_OCR_MIN_CONFIDENCE), \
+                         or the OCR backend cannot start. rapidocr does not declare onnxruntime, so an \
+                         image built from requirements-ocr.txt alone has no inference engine.",
+            });
         }
     };
 
