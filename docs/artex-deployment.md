@@ -292,10 +292,11 @@ does — the deciding variable is the egress IP, not the browser mode. The same
 page clears immediately for a real browser on a residential connection, which
 proves the WAF rule and the lab are correct.
 
-A capture of the interstitial, and what `mcp_uc_resolve_challenge` reports when
-it cannot clear it:
+The interstitial, and the same page clearing once the task egress is residential:
 
 ![Managed challenge detection](assets/challenge.gif)
+
+When it cannot clear, `mcp_uc_resolve_challenge` reports every path it tried:
 
 ```json
 {"resolved": false,

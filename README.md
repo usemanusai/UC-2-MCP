@@ -39,7 +39,7 @@ Point your MCP client at that command. Then:
 
 ## Demo
 
-A real capture from the container image driving the
+Real captures from the container image driving the
 [test lab](https://uc-test.zero-api.dev) — a Cloudflare-hosted set of target
 pages built for this server. Not a mockup.
 
@@ -47,6 +47,16 @@ pages built for this server. Not a mockup.
 sets a session cookie and redirects to the protected page.
 
 ![Human-like login against the test lab](docs/assets/login.gif)
+
+`mcp_uc_resolve_challenge` on `/turnstile-real`: the real Turnstile site key is
+solved in the browser and the token is handed to the page.
+
+![Turnstile solved in the browser](docs/assets/turnstile.gif)
+
+`mcp_uc_resolve_challenge` on `/challenge`: a WAF managed challenge has no widget
+to click, so it clears on the browser's own score.
+
+![Managed challenge cleared](docs/assets/challenge.gif)
 
 The lab, with the target pages these clips run against:
 
