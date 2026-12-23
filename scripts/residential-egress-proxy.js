@@ -32,16 +32,21 @@ const port = Number(flag("port", "8899"));
 const host = flag("host", "127.0.0.1");
 const token = flag("token", "");
 
-if (!token) {
+if (!token && !args.includes("--allow-no-auth")) {
   console.error(
-    "refusing to start without --token: an unauthenticated proxy on a tunnelled port is an open relay"
+    "refusing to start without --token: an unauthenticated proxy on a tunnelled port is an open relay.\n" +
+      "Pass --allow-no-auth only when the listener is bound to a private interface (the Docker\n" +
+      "bridge gateway, for example) and the proxy is short-lived. Chrome's --proxy-server flag\n" +
+      "rejects credentials in the URL, so a proxy bound to a bridge gateway has to run without\n" +
+      "them; see docs/artex-deployment.md."
   );
   process.exit(1);
 }
 
-const expected = Buffer.from(token);
+const expected = token ? Buffer.from(token) : null;
 
 function authorised(header) {
+  if (!expected) return true;
   if (!header) return false;
   const match = /^Basic\s+(.+)$/i.exec(header.trim());
   if (!match) return false;

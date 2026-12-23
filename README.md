@@ -11,6 +11,31 @@ only the MCP surface: typed JSON schemas, browser session lifetime, and SQLite
 telemetry. No browser logic, selector corpus, or interaction model is
 reimplemented here.
 
+## Demo
+
+Both clips are real captures from the container image driving the
+[test lab](https://uc-test.zero-api.dev), a Cloudflare-hosted set of target pages
+built for this server. Nothing here is a mockup.
+
+**Human-like login.** `mcp_uc_interact_human` types with Gaussian inter-key
+timing and submits; the lab sets a session cookie and redirects to the protected
+page.
+
+![Human-like login against the test lab](docs/assets/login.gif)
+
+**A managed challenge, reported honestly.** The same session against a path
+behind a real Cloudflare WAF managed challenge. The browser reaches the
+interstitial and `mcp_uc_resolve_challenge` walks every resolution path, then
+reports what each one actually did — `detected: "interstitial"`,
+`outcome: "failed"`, and a hint naming the egress ASN as the deciding variable.
+A solver that claimed a token here would be lying.
+
+![Cloudflare managed challenge detection](docs/assets/challenge.gif)
+
+The lab itself, with the target pages these clips run against:
+
+![The UC-2 test lab index](docs/assets/lab-index.png)
+
 ## What it exposes
 
 | Tool | UC-2 subsystem | What it does |
