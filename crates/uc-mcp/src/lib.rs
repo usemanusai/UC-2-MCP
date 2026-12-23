@@ -9,6 +9,7 @@
 //! adds only the MCP surface (typed schemas, session lifetime, telemetry).
 
 pub mod config;
+pub mod display;
 pub mod error;
 pub mod server;
 pub mod session;

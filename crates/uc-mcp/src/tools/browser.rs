@@ -272,6 +272,28 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
         extra_arguments.extend(switchboard_arguments());
     }
 
+    // A headful Chrome needs a window server. Cloudflare's managed challenge
+    // clears for a headful browser and never clears for `--headless=new`, so
+    // the display is started on demand rather than left to the operator.
+    let mut display = None;
+    if !args.headless_mode {
+        match crate::display::ensure_display() {
+            Ok(resolved) => {
+                extra_arguments.push("--window-size=1920,1080".to_string());
+                extra_arguments.push("--window-position=0,0".to_string());
+                // The task container runs as an unprivileged uid with no user
+                // namespaces and no GPU, so Chrome's setuid sandbox cannot
+                // start and the GPU process has nothing to bind. The headless
+                // branch already passes both; headful needs them for the same
+                // reason or Chrome exits before DevTools answers.
+                extra_arguments.push("--no-sandbox".to_string());
+                extra_arguments.push("--disable-gpu".to_string());
+                display = Some(resolved);
+            }
+            Err(error) => return Err(UcMcpError::InvalidArgument(error)),
+        }
+    }
+
     let options = LaunchOptions::new(chrome_binary.clone(), profile_dir.clone())
         .with_profile_directory(profile_directory.clone())
         .with_headless(args.headless_mode)
@@ -366,6 +388,7 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
         "chrome_binary": chrome_binary.display().to_string(),
         "chrome_major_version": chrome_version,
         "headless": args.headless_mode,
+        "display": display.as_ref().map(|resolved| resolved.value().to_string()),
         "egress_proxy": egress_proxy,
         "persona": persona,
         "launch_attempts_allowed": policy.max_retries,
