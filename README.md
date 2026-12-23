@@ -128,20 +128,32 @@ resulting IDs under `extensions`.
 Text CAPTCHAs are read on the CPU before any paid path is tried. UC-2 ships an
 OCR tier that runs over a stdin/stdout command contract, so
 `mcp_uc_resolve_challenge` captures the CAPTCHA image, reads it locally, types
-the answer, and submits — no API call, no credits. It runs before the solver
-extensions in `resolution: "auto"`, and `resolution: "ocr"` forces it.
+the answer and submits. It runs before the solver extensions in
+`resolution: "auto"`, and `resolution: "ocr"` forces it.
 
-It needs the Python OCR dependencies, which are optional:
+`rapidocr` does not declare its inference engine, so install both:
 
 ```sh
-pip install -r vendor/UC-2/requirements-ocr.txt   # RapidOCR on ONNX Runtime
+pip install rapidocr onnxruntime     # or build the image with UC_OCR_DEPS=1
 ```
 
-Without them the tier reports `"error": "the OCR tier returned no reading above
-its confidence floor"` and the switchboard moves on to the next path, so the
-integration is inert rather than broken. The step reports the text it read and
-its score, and marks `typed` once the answer is in the field — it does not claim
-the target accepted it.
+Without them the tier returns no reading and the switchboard moves on, so the
+integration is inert rather than broken.
+
+The step says what it can prove and no more:
+
+```json
+{"path": "ocr", "enabled": true, "image_found": true, "image_bytes": 8366,
+ "text": "KGH2S", "score": 0.9997, "typed": true, "verified": false,
+ "submitted": true, "submit": {"method": "click",
+ "selector": "button[data-uc-captcha-submit], input[data-uc-captcha-submit]"}}
+```
+
+`verified` stays `false`. A text CAPTCHA has no token to read back, so nothing
+local can prove the target accepted the answer, and a high OCR score on
+distorted text is not the same as being right. Compare the page after the call
+if you need certainty. Submission clicks the form's submit button when it has
+one, because implicit submission on Enter is unreliable for multi-field forms.
 
 ## Session model
 
@@ -225,9 +237,9 @@ the `env` block of its `mcp_servers` row.
 - **Image-grid CAPTCHAs are covered by extensions.** When one loads but produces
   no token, `skills/captcha-vision-solve/` lets the agent's own vision model
   classify the tiles and click them by coordinate.
-- **The local OCR tier needs its Python dependencies.** Without
-  `requirements-ocr.txt` installed it reports no reading and the switchboard
-  falls through to the next path.
+- **The local OCR tier needs its Python dependencies.** Without `rapidocr`
+  *and* `onnxruntime` installed it reports no reading and the switchboard falls
+  through to the next path.
 - **Provider solving needs a key.** The `provider` path is inert without
   `UC_CAPTCHA_API_KEY`, and ARTEX's runner profile rejects credential-shaped
   environment names, so keys come through `solver_secrets` per call.
