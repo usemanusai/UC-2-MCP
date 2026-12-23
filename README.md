@@ -58,6 +58,15 @@ to click, so it clears on the browser's own score.
 
 ![Managed challenge cleared](docs/assets/challenge.gif)
 
+`mcp_uc_interact_human` on `/recaptcha`: the checkbox is clicked along a Bézier
+cursor path and the lab's reCAPTCHA v2 widget issues its token.
+
+![reCAPTCHA v2 solved](docs/assets/recaptcha.gif)
+
+The same click on `/hcaptcha`, with the solver extensions loaded in the profile:
+
+![hCaptcha solved](docs/assets/hcaptcha.gif)
+
 The lab, with the target pages these clips run against:
 
 ![The UC-2 test lab index](docs/assets/lab-index.png)
