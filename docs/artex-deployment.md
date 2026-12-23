@@ -372,6 +372,27 @@ deliberate choice rather than an accident.
 Keep the tunnel up for the duration of a task: when it drops, the task's egress
 drops with it and the audit log shows the denials.
 
+### Chaining through a purchased residential proxy
+
+A prepaid residential plan hands out an authenticated line
+(`http://user:pass@host:port`). Chrome cannot use it directly for the same
+credential reason, so the listener authenticates upstream itself:
+
+```sh
+node scripts/residential-egress-proxy.js --port 8899 --host 172.17.0.1 \
+  --allow-no-auth --upstream 'http://user:pass@host:8080'
+
+# Keep the line out of the process list and the shell history:
+node scripts/residential-egress-proxy.js --port 8899 --host 172.17.0.1 \
+  --allow-no-auth --upstream-file /etc/artex/egress-upstream
+```
+
+`EGRESS_UPSTREAM` carries the same value for a service unit. The listener
+forwards CONNECT tunnels and plain HTTP requests to the upstream with its own
+`Proxy-Authorization`, so the browser still sees an unauthenticated proxy on the
+Docker bridge gateway. A sticky residential line expires on its own schedule;
+when it does, write the new line to the upstream file and restart the listener.
+
 ### Free residential egress, without your own connection
 
 If the deployment must not egress from the operator's own line, the only

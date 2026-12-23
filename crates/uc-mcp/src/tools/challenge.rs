@@ -15,6 +15,8 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use rand::Rng;
+
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -22,6 +24,7 @@ use serde_json::{json, Map, Value};
 use uc_browser::cloudflare::{
     detect_challenge, solve_cloudflare_challenge, SolveOutcome, SolverOptions,
 };
+use uc_browser::interaction::move_mouse_stealth;
 use uc_browser::solver_switchboard::SolverSwitchboard;
 use uc_captcha::dispatcher::{
     get_dispatcher, TYPE_AUTO, TYPE_HCAPTCHA, TYPE_IMG_SELECT, TYPE_RECAPTCHA, TYPE_TEXT,
@@ -343,6 +346,159 @@ fn widget_probe_script(kind: CaptchaKind) -> Option<String> {
 /// Whether the page holds a widget of `kind`.
 async fn widget_present(session: &mut uc_browser::CdpSession, kind: CaptchaKind) -> bool {
     probe_widget(session, kind).await.0
+}
+
+/// The Turnstile widget's viewport rectangle, read from the accessibility tree.
+///
+/// A managed challenge renders its widget inside a closed shadow root, so the
+/// page's own DOM cannot see the iframe. The accessibility tree still lists it
+/// as an `Iframe` node carrying a `backendDOMNodeId`, and `DOM.getBoxModel`
+/// resolves that id to the widget's rectangle. The DOM agent is switched off
+/// again before returning so it does not stay attached to the page.
+async fn turnstile_rect_via_ax(
+    session: &mut uc_browser::CdpSession,
+) -> Option<(f64, f64, f64, f64)> {
+    let tree = session
+        .call("Accessibility.getFullAXTree", json!({}))
+        .await
+        .ok()?;
+    let nodes = tree.get("nodes").and_then(Value::as_array)?;
+    let mut best: Option<(f64, f64, f64, f64, f64)> = None;
+    for node in nodes {
+        let role = node
+            .pointer("/role/value")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if role != "Iframe" {
+            continue;
+        }
+        let name = node
+            .pointer("/name/value")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_lowercase();
+        if !name.contains("cloudflare") && !name.contains("challenge") {
+            continue;
+        }
+        let Some(backend) = node.get("backendDOMNodeId").and_then(Value::as_i64) else {
+            continue;
+        };
+        let Ok(model) = session
+            .call("DOM.getBoxModel", json!({"backendNodeId": backend}))
+            .await
+        else {
+            continue;
+        };
+        let Some((left, right, top, bottom)) = quad_bounds(&model) else {
+            continue;
+        };
+        let area = (right - left) * (bottom - top);
+        if best
+            .map(|(largest, _, _, _, _)| area > largest)
+            .unwrap_or(true)
+        {
+            best = Some((area, left, right, top, bottom));
+        }
+    }
+    if best.is_some() {
+        let _ = session.call("DOM.disable", json!({})).await;
+    }
+    best.map(|(_, left, right, top, bottom)| (left, right, top, bottom))
+}
+
+/// Bounding box of a `DOM.getBoxModel` content quad.
+fn quad_bounds(model: &Value) -> Option<(f64, f64, f64, f64)> {
+    let quad = model.pointer("/model/content")?.as_array()?;
+    let xs: Vec<f64> = quad.iter().step_by(2).filter_map(Value::as_f64).collect();
+    let ys: Vec<f64> = quad
+        .iter()
+        .skip(1)
+        .step_by(2)
+        .filter_map(Value::as_f64)
+        .collect();
+    if xs.len() < 4 || ys.len() < 4 {
+        return None;
+    }
+    let left = xs.iter().cloned().fold(f64::INFINITY, f64::min);
+    let right = xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    let top = ys.iter().cloned().fold(f64::INFINITY, f64::min);
+    let bottom = ys.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    if right <= left || bottom <= top {
+        return None;
+    }
+    Some((left, right, top, bottom))
+}
+
+/// Click the Turnstile checkbox through CDP geometry.
+///
+/// The widget loads lazily, so this waits for the iframe before clicking, then
+/// moves the cursor along the same human-like path as
+/// `mcp_uc_interact_human`: the widget ignores a bare press/release.
+async fn click_turnstile_via_cdp(
+    session: &mut crate::session::BrowserSession,
+) -> Result<Value, String> {
+    let started = std::time::Instant::now();
+    let mut rect = None;
+    for attempt in 0..10 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        if let Some(found) = turnstile_rect_via_ax(&mut session.cdp).await {
+            rect = Some(found);
+            break;
+        }
+    }
+    let (left, right, top, bottom) = rect.ok_or_else(|| "no turnstile iframe".to_string())?;
+    let width = right - left;
+    let height = bottom - top;
+    // The checkbox sits at the left edge of the widget, vertically centred.
+    let x = left + (width * 0.06).clamp(6.0, 20.0);
+    let y = top + height / 2.0;
+    let viewport = session
+        .cdp
+        .evaluate(
+            "({ width: window.innerWidth, height: window.innerHeight })",
+            false,
+        )
+        .await
+        .ok()
+        .and_then(|value| {
+            Some((
+                value.get("width").and_then(Value::as_f64)?,
+                value.get("height").and_then(Value::as_f64)?,
+            ))
+        })
+        .unwrap_or((1280.0, 800.0));
+    let start = (
+        session.rng.random_range(0.0..viewport.0.max(1.0)),
+        session.rng.random_range(0.0..viewport.1.max(1.0)),
+    );
+    let element_at = session
+        .cdp
+        .evaluate(
+            &format!(
+                "(() => {{ const el = document.elementFromPoint({x}, {y}); \
+                   return el ? {{ tag: el.tagName, id: el.id, cls: String(el.className).slice(0, 80) }} : null; }})()"
+            ),
+            false,
+        )
+        .await
+        .ok();
+    let crate::session::BrowserSession { cdp, rng, .. } = &mut *session;
+    let outcome = move_mouse_stealth(cdp, start, (x, y), (24.0, 24.0), false, rng)
+        .await
+        .map_err(|error| format!("move: {error}"))?;
+    cdp.click_at(x, y)
+        .await
+        .map_err(|error| format!("click: {error}"))?;
+    Ok(json!({
+        "x": x,
+        "y": y,
+        "elapsed_ms": started.elapsed().as_millis(),
+        "start": {"x": start.0, "y": start.1},
+        "path_points": outcome.points,
+        "element_at": element_at,
+    }))
 }
 
 /// Whether the page holds a token a widget of `kind` already issued.
@@ -828,24 +984,72 @@ pub async fn resolve_challenge(
             attempt_delay: Duration::from_secs(4),
             settle_delay: Duration::from_secs(args.settle_delay_secs),
         };
-        let outcome = solve_cloudflare_challenge(&mut session.cdp, &options).await;
+        let mut shadow_clicks: Vec<Value> = Vec::new();
+        let mut clear = false;
+        let mut clicked = false;
+        // A managed challenge renders its Turnstile widget inside a closed shadow
+        // root, where the page's DOM cannot see it. Reach the widget through CDP
+        // geometry and click the checkbox before the in-browser solver runs: the
+        // solver cannot find the widget, and its `isTrusted` override breaks the
+        // verification the click starts.
+        if detected.is_some() {
+            for _ in 0..2 {
+                match click_turnstile_via_cdp(&mut session).await {
+                    Ok(info) => {
+                        shadow_clicks.push(info);
+                        clicked = true;
+                    }
+                    Err(error) => {
+                        shadow_clicks.push(json!({"error": error}));
+                        break;
+                    }
+                }
+                let deadline = std::time::Instant::now()
+                    + Duration::from_secs(args.settle_delay_secs.max(15));
+                while std::time::Instant::now() < deadline {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    if detect_challenge(&mut session.cdp).await.is_none()
+                        || token_present(&mut session.cdp, kind).await
+                    {
+                        clear = true;
+                        break;
+                    }
+                }
+                if clear {
+                    break;
+                }
+            }
+        }
+        let outcome = if clear {
+            SolveOutcome::Solved { attempts: 1 }
+        } else if clicked {
+            SolveOutcome::Failed { attempts: 1 }
+        } else {
+            solve_cloudflare_challenge(&mut session.cdp, &options).await
+        };
         // `is_clear` counts `NotDetected` as clear, which is right for a
         // Cloudflare interstitial (no challenge left on the page) but wrong for
         // a reCAPTCHA or hCaptcha widget: the Cloudflare detector never looks
         // for those, so the answer would claim a solve that never happened.
         let widget = widget_present(&mut session.cdp, kind).await;
         let token = token_present(&mut session.cdp, kind).await;
-        let clear = match outcome {
-            SolveOutcome::NotDetected => !widget,
-            _ => outcome.is_clear() || token,
-        };
+        if !clear {
+            clear = match outcome {
+                SolveOutcome::NotDetected => !widget,
+                _ => outcome.is_clear() || token,
+            };
+        }
         let mut step = json!({
             "path": "in_browser",
             "detected": detected.map(|kind| kind.label()),
-            "outcome": match outcome {
-                SolveOutcome::NotDetected => "not_detected",
-                SolveOutcome::Solved { .. } => "solved",
-                SolveOutcome::Failed { .. } => "failed",
+            "outcome": if clear {
+                "solved"
+            } else {
+                match outcome {
+                    SolveOutcome::NotDetected => "not_detected",
+                    SolveOutcome::Solved { .. } => "solved",
+                    SolveOutcome::Failed { .. } => "failed",
+                }
             },
             "attempts": match outcome {
                 SolveOutcome::NotDetected => 0,
@@ -853,12 +1057,13 @@ pub async fn resolve_challenge(
             },
             "widget_present": widget,
             "token_present": token,
+            "shadow_clicks": shadow_clicks,
         });
         // A managed challenge has no widget to click: it clears when Cloudflare's
         // own scoring accepts the browser, and the largest input to that score is
         // the egress IP. Say so instead of leaving "failed" to read as a solver
         // bug the operator should keep retrying.
-        if !clear && detected.is_some() && !widget {
+        if !clear && detected.is_some() && !widget && !clicked {
             step["hint"] = json!(
                 "the interstitial persisted with no widget to click, which is a Cloudflare \
                  managed challenge: it clears on browser and egress reputation, not on a solve. \

@@ -5,7 +5,8 @@
 // Cloudflare scores a datacenter ASN as a bot, so a managed challenge or an
 // invisible Turnstile widget never issues a token from a VPS. A residential IP
 // clears both. This proxy turns a machine that already has one — a laptop, a
-// phone hotspot — into the egress ARTEX points at, without buying a proxy.
+// phone hotspot, or a purchased residential proxy — into the egress ARTEX
+// points at.
 //
 //   node scripts/residential-egress-proxy.js --port 8899 --token <secret>
 //
@@ -16,10 +17,19 @@
 // and set the ARTEX egress proxy to http://127.0.0.1:8899 on the VPS (see
 // docs/artex-deployment.md, "Residential egress").
 //
+// To chain through a purchased residential proxy that needs credentials, pass
+// the upstream line. Chrome's --proxy-server rejects credentials in the URL, so
+// this listener stays unauthenticated on a private interface and authenticates
+// to the upstream itself:
+//
+//   node scripts/residential-egress-proxy.js --port 8899 --host 172.17.0.1 \
+//     --allow-no-auth --upstream 'http://user:pass@host:8080'
+//
 // No dependencies: it uses node:net and node:http only.
 
 import http from "node:http";
 import net from "node:net";
+import { readFileSync } from "node:fs";
 import { timingSafeEqual } from "node:crypto";
 
 const args = process.argv.slice(2);
@@ -55,6 +65,42 @@ function authorised(header) {
   return supplied.length === expected.length && timingSafeEqual(supplied, expected);
 }
 
+function parseUpstream(raw) {
+  if (!raw) return null;
+  const value = raw.trim();
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `http://${value}`;
+  let url;
+  try {
+    url = new URL(withScheme);
+  } catch {
+    console.error(`invalid --upstream value: ${value}`);
+    process.exit(1);
+  }
+  if (!url.hostname) {
+    console.error(`invalid --upstream value: ${value}`);
+    process.exit(1);
+  }
+  const username = decodeURIComponent(url.username || "");
+  const password = decodeURIComponent(url.password || "");
+  const auth =
+    username || password
+      ? `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`
+      : null;
+  return {
+    host: url.hostname,
+    port: Number(url.port) || 8080,
+    auth,
+  };
+}
+
+const upstreamFile = flag("upstream-file", "");
+const rawUpstream =
+  flag("upstream", "") ||
+  (upstreamFile ? readFileSync(upstreamFile, "utf8") : "") ||
+  process.env.EGRESS_UPSTREAM ||
+  "";
+const upstreamProxy = parseUpstream(rawUpstream);
+
 const server = http.createServer((request, response) => {
   if (!authorised(request.headers["proxy-authorization"])) {
     response.writeHead(407, { "proxy-authenticate": 'Basic realm="artex-egress"' });
@@ -69,19 +115,29 @@ const server = http.createServer((request, response) => {
     response.end("absolute URL required");
     return;
   }
-  const upstream = http.request(
-    {
-      host: target.hostname,
-      port: target.port || 80,
-      method: request.method,
-      path: `${target.pathname}${target.search}`,
-      headers: { ...request.headers, host: target.host },
-    },
-    (upstreamResponse) => {
-      response.writeHead(upstreamResponse.statusCode || 502, upstreamResponse.headers);
-      upstreamResponse.pipe(response);
-    }
-  );
+  const headers = { ...request.headers, host: target.host };
+  delete headers["proxy-authorization"];
+  const options = upstreamProxy
+    ? {
+        host: upstreamProxy.host,
+        port: upstreamProxy.port,
+        method: request.method,
+        path: request.url,
+        headers: upstreamProxy.auth
+          ? { ...headers, "proxy-authorization": upstreamProxy.auth }
+          : headers,
+      }
+    : {
+        host: target.hostname,
+        port: target.port || 80,
+        method: request.method,
+        path: `${target.pathname}${target.search}`,
+        headers,
+      };
+  const upstream = http.request(options, (upstreamResponse) => {
+    response.writeHead(upstreamResponse.statusCode || 502, upstreamResponse.headers);
+    upstreamResponse.pipe(response);
+  });
   upstream.on("error", () => {
     if (!response.headersSent) response.writeHead(502);
     response.end();
@@ -95,18 +151,70 @@ server.on("connect", (request, clientSocket, head) => {
     return;
   }
   const [hostname, rawPort] = (request.url || "").split(":");
-  const upstream = net.connect(Number(rawPort) || 443, hostname, () => {
+  const targetPort = Number(rawPort) || 443;
+
+  if (!upstreamProxy) {
+    const upstream = net.connect(targetPort, hostname, () => {
+      clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (head && head.length) upstream.write(head);
+      upstream.pipe(clientSocket);
+      clientSocket.pipe(upstream);
+    });
+    upstream.on("error", () => clientSocket.destroy());
+    clientSocket.on("error", () => upstream.destroy());
+    return;
+  }
+
+  const upstream = net.connect(upstreamProxy.port, upstreamProxy.host, () => {
+    const lines = [
+      `CONNECT ${hostname}:${targetPort} HTTP/1.1`,
+      `Host: ${hostname}:${targetPort}`,
+    ];
+    if (upstreamProxy.auth) lines.push(`Proxy-Authorization: ${upstreamProxy.auth}`);
+    upstream.write(`${lines.join("\r\n")}\r\n\r\n`);
+  });
+
+  let buffered = Buffer.alloc(0);
+  let established = false;
+
+  const onData = (chunk) => {
+    if (established) return;
+    buffered = Buffer.concat([buffered, chunk]);
+    const end = buffered.indexOf("\r\n\r\n");
+    if (end < 0) {
+      if (buffered.length > 16384) upstream.destroy();
+      return;
+    }
+    const statusLine = buffered.subarray(0, buffered.indexOf("\r\n")).toString("latin1");
+    const status = Number((/^HTTP\/\d(?:\.\d)?\s+(\d{3})/.exec(statusLine) || [])[1]);
+    if (status !== 200) {
+      clientSocket.end(`HTTP/1.1 ${status || 502} Upstream refused\r\n\r\n`);
+      upstream.destroy();
+      return;
+    }
+    established = true;
+    upstream.off("data", onData);
     clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    const rest = buffered.subarray(end + 4);
+    if (rest.length) clientSocket.write(rest);
     if (head && head.length) upstream.write(head);
     upstream.pipe(clientSocket);
     clientSocket.pipe(upstream);
-  });
+  };
+
+  upstream.on("data", onData);
   upstream.on("error", () => clientSocket.destroy());
+  upstream.on("close", () => {
+    if (!established) clientSocket.destroy();
+  });
   clientSocket.on("error", () => upstream.destroy());
 });
 
 server.listen(port, host, async () => {
   console.log(`residential egress proxy listening on ${host}:${port}`);
+  if (upstreamProxy) {
+    console.log(`upstream: ${upstreamProxy.host}:${upstreamProxy.port}${upstreamProxy.auth ? " (authenticated)" : ""}`);
+  }
   try {
     const response = await fetch("https://ipinfo.io/json");
     const info = await response.json();
