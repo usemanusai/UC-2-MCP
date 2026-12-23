@@ -664,6 +664,10 @@ async fn resolve_via_ocr(session: &mut uc_browser::CdpSession) -> Value {
         }
     };
 
+    // A text CAPTCHA has no token to read back, so nothing here can prove the
+    // target accepted the answer. `score` is the OCR engine's own confidence,
+    // and a high score on distorted text is not the same thing as being right —
+    // so the step never claims more than "an answer was typed".
     let mut step = json!({
         "path": "ocr",
         "enabled": true,
@@ -672,6 +676,7 @@ async fn resolve_via_ocr(session: &mut uc_browser::CdpSession) -> Value {
         "text": reading.text,
         "score": reading.score,
         "typed": false,
+        "verified": false,
     });
 
     if let Some(input_selector) = input_selector {
@@ -679,13 +684,31 @@ async fn resolve_via_ocr(session: &mut uc_browser::CdpSession) -> Value {
             Ok(true) => {
                 step["typed"] = json!(true);
                 step["input_selector"] = json!(input_selector);
-                // Most text-CAPTCHA forms submit on Enter; a form that needs a
-                // button click is left to the caller, which can see `typed`.
-                let submitted =
-                    uc_browser::page::press_key(session, uc_browser::page::KEY_ENTER, 0)
-                        .await
-                        .is_ok();
-                step["submitted"] = json!(submitted);
+                // Click the form's submit button when it has one. Implicit
+                // submission on Enter is unreliable: a form with more than one
+                // field, or whose button is the only submitter, swallows it.
+                // Fall back to Enter for a form with no button.
+                match submit_selector(session).await {
+                    Some(selector) => match element_center(session, &selector).await {
+                        Some((x, y)) => {
+                            let clicked = session.click_at(x, y).await.is_ok();
+                            step["submitted"] = json!(clicked);
+                            step["submit"] = json!({ "method": "click", "selector": selector });
+                        }
+                        None => {
+                            step["submitted"] = json!(false);
+                            step["submit"] = json!({ "method": "click", "error": "the submit button has no box" });
+                        }
+                    },
+                    None => {
+                        let pressed =
+                            uc_browser::page::press_key(session, uc_browser::page::KEY_ENTER, 0)
+                                .await
+                                .is_ok();
+                        step["submitted"] = json!(pressed);
+                        step["submit"] = json!({ "method": "enter" });
+                    }
+                }
             }
             Ok(false) => {
                 step["error"] = json!("the CAPTCHA input could not be focused");
@@ -699,6 +722,47 @@ async fn resolve_via_ocr(session: &mut uc_browser::CdpSession) -> Value {
     }
 
     step
+}
+
+/// Tag a usable submit control and return a selector for it.
+///
+/// A visible button wins over a hidden one, and a form's own submitter wins over
+/// a stray `input[type=submit]` elsewhere on the page.
+async fn submit_selector(session: &mut uc_browser::CdpSession) -> Option<String> {
+    const SCRIPT: &str = r#"(() => {
+      const candidates = Array.from(
+        document.querySelectorAll('button[type=submit], button:not([type]), input[type=submit]')
+      ).filter((el) => el.offsetParent !== null && !el.disabled);
+      if (!candidates.length) return null;
+      const button = candidates[0];
+      button.setAttribute('data-uc-captcha-submit', '1');
+      return 'button[data-uc-captcha-submit], input[data-uc-captcha-submit]';
+    })()"#;
+    session
+        .evaluate(SCRIPT, false)
+        .await
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_string))
+}
+
+/// Centre of an element's border box, in CSS pixels.
+async fn element_center(
+    session: &mut uc_browser::CdpSession,
+    selector: &str,
+) -> Option<(f64, f64)> {
+    let script = format!(
+        "(() => {{ \
+           const el = document.querySelector({selector:?}); \
+           if (!el) return null; \
+           const r = el.getBoundingClientRect(); \
+           if (r.width <= 0 || r.height <= 0) return null; \
+           return {{ x: r.left + r.width / 2, y: r.top + r.height / 2 }}; \
+         }})()",
+    );
+    let value = session.evaluate(&script, false).await.ok()?;
+    let x = value.get("x").and_then(Value::as_f64)?;
+    let y = value.get("y").and_then(Value::as_f64)?;
+    Some((x, y))
 }
 
 /// Resolve a challenge on the attached page.
@@ -823,12 +887,17 @@ pub async fn resolve_challenge(
         let typed = step.get("typed").and_then(Value::as_bool).unwrap_or(false);
         steps.push(step);
         if typed {
+            // `verified` is false and stays false: the OCR tier read the image
+            // and the answer is in the field, but only the target can say
+            // whether it was right. Callers that need certainty should compare
+            // the page after this call, not trust `resolved`.
             return Ok(json!({
                 "session_id": session_id,
                 "challenge_type": challenge_type_name,
                 "captcha_kind": kind.as_str(),
                 "resolved": true,
                 "resolved_by": "ocr",
+                "verified": false,
                 "page_url": page_url,
                 "steps": steps,
             }));
