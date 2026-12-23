@@ -1,13 +1,15 @@
 //! Challenge resolution switchboard.
 //!
-//! Four resolution paths, tried in the order the reference engine uses them:
+//! Five resolution paths, tried in the order the reference engine uses them:
 //!
 //! 1. **In-browser** — `uc-browser::cloudflare` patches `isTrusted`, clicks the
 //!    widget, and verifies the interstitial cleared.
-//! 2. **Solver extension** — one of the eight Chrome Web Store resolvers in the
+//! 2. **Local OCR** — `uc-captcha`'s CPU tier reads a text CAPTCHA image over a
+//!    stdin/stdout command contract. No API call, no credits.
+//! 3. **Solver extension** — one of the eight Chrome Web Store resolvers in the
 //!    UC-2 catalogue, activated through the `Extensions` CDP domain.
-//! 3. **Claude proxy bridge** — the local OCR bridge, health-checked before use.
-//! 4. **Provider APIs** — CapSolver, 2Captcha, or AntiCaptcha through the
+//! 4. **Claude proxy bridge** — the local OCR bridge, health-checked before use.
+//! 5. **Provider APIs** — CapSolver, 2Captcha, or AntiCaptcha through the
 //!    `uc-captcha` dispatcher, which records per-service telemetry.
 
 use std::collections::HashMap;
@@ -173,7 +175,7 @@ pub struct ResolveChallengeArgs {
     /// Target page URL.
     #[serde(default)]
     pub page_url: Option<String>,
-    /// Resolution path: `auto`, `in_browser`, `extension`, or `provider`.
+    /// Resolution path: `auto`, `in_browser`, `extension`, `ocr`, or `provider`.
     #[serde(default = "default_resolution")]
     pub resolution: String,
     /// CAPTCHA family, when it differs from the challenge type.
@@ -240,6 +242,7 @@ enum Resolution {
     Auto,
     InBrowser,
     Extension,
+    Ocr,
     Provider,
 }
 
@@ -249,6 +252,7 @@ impl Resolution {
             "auto" => Some(Resolution::Auto),
             "in_browser" | "browser" => Some(Resolution::InBrowser),
             "extension" | "solver" => Some(Resolution::Extension),
+            "ocr" | "local_ocr" => Some(Resolution::Ocr),
             "provider" | "api" => Some(Resolution::Provider),
             _ => None,
         }
@@ -563,6 +567,130 @@ async fn resolve_via_extension(
     })
 }
 
+/// Tag the text-CAPTCHA image and its answer field so they can be addressed by
+/// selector.
+///
+/// A text CAPTCHA has no vendor widget to probe, so the image and the input are
+/// found by name: an `<img>` whose id, class, alt or src mentions "captcha", and
+/// a text input whose id, name or placeholder does. Both get a temporary
+/// `data-uc-*` attribute, which is what the caller then selects on.
+const TEXT_CAPTCHA_PROBE: &str = r#"(() => {
+  const hint = (el) => ((el.id || '') + ' ' + (el.className || '') + ' ' + (el.alt || '') + ' ' + (el.src || '')).toLowerCase();
+  const fieldHint = (el) => ((el.id || '') + ' ' + (el.name || '') + ' ' + (el.placeholder || '')).toLowerCase();
+  const image = Array.from(document.images).find((el) => hint(el).includes('captcha'));
+  if (!image) return { image: null, input: null };
+  image.setAttribute('data-uc-captcha-image', '1');
+  const input = Array.from(document.querySelectorAll('input[type=text], input:not([type])'))
+    .find((el) => fieldHint(el).includes('captcha'));
+  if (input) input.setAttribute('data-uc-captcha-input', '1');
+  return {
+    image: 'img[data-uc-captcha-image]',
+    input: input ? 'input[data-uc-captcha-input]' : null,
+  };
+})()"#;
+
+/// Read a text CAPTCHA with the local CPU OCR tier and type the answer in.
+///
+/// This is the free path: `uc-captcha`'s OCR tier runs on the CPU over a
+/// stdin/stdout command contract, so it costs no API call and no credits. It
+/// only applies to the image-text families, and it reports the reading it got
+/// rather than claiming the page accepted it — acceptance is the target's
+/// business, and the caller can see the answer it was given.
+async fn resolve_via_ocr(session: &mut uc_browser::CdpSession) -> Value {
+    let tier = uc_captcha::LocalOcrTier::from_env();
+    if !tier.enabled() {
+        return json!({
+            "path": "ocr",
+            "enabled": false,
+            "error": format!("local OCR tier is off; set {} to enable it", uc_captcha::ocr::ENV_ENABLED),
+        });
+    }
+
+    let probe = session
+        .evaluate(TEXT_CAPTCHA_PROBE, false)
+        .await
+        .unwrap_or(Value::Null);
+    let image_selector = probe
+        .get("image")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let input_selector = probe
+        .get("input")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    let Some(image_selector) = image_selector else {
+        return json!({
+            "path": "ocr",
+            "enabled": true,
+            "image_found": false,
+            "error": "no <img> on the page looks like a CAPTCHA",
+        });
+    };
+
+    let png = match uc_browser::page::element_png(session, &image_selector).await {
+        Ok(png) => png,
+        Err(error) => {
+            return json!({
+                "path": "ocr",
+                "enabled": true,
+                "image_found": true,
+                "error": format!("could not capture the CAPTCHA image: {error}"),
+            })
+        }
+    };
+
+    let reading = match tier.read(&png) {
+        Some(reading) => reading,
+        None => {
+            return json!({
+                "path": "ocr",
+                "enabled": true,
+                "image_found": true,
+                "image_bytes": png.len(),
+                "text": null,
+                "error": "the OCR tier returned no reading above its confidence floor",
+            })
+        }
+    };
+
+    let mut step = json!({
+        "path": "ocr",
+        "enabled": true,
+        "image_found": true,
+        "image_bytes": png.len(),
+        "text": reading.text,
+        "score": reading.score,
+        "typed": false,
+    });
+
+    if let Some(input_selector) = input_selector {
+        match uc_browser::page::type_text(session, &input_selector, &reading.text).await {
+            Ok(true) => {
+                step["typed"] = json!(true);
+                step["input_selector"] = json!(input_selector);
+                // Most text-CAPTCHA forms submit on Enter; a form that needs a
+                // button click is left to the caller, which can see `typed`.
+                let submitted =
+                    uc_browser::page::press_key(session, uc_browser::page::KEY_ENTER, 0)
+                        .await
+                        .is_ok();
+                step["submitted"] = json!(submitted);
+            }
+            Ok(false) => {
+                step["error"] = json!("the CAPTCHA input could not be focused");
+            }
+            Err(error) => {
+                step["error"] = json!(format!("could not type the answer: {error}"));
+            }
+        }
+    } else {
+        step["error"] = json!("no text input on the page looks like the CAPTCHA answer field");
+    }
+
+    step
+}
+
 /// Resolve a challenge on the attached page.
 pub async fn resolve_challenge(
     state: &ServerState,
@@ -578,7 +706,7 @@ pub async fn resolve_challenge(
 
     let resolution = Resolution::parse(&args.resolution).ok_or_else(|| {
         UcMcpError::InvalidArgument(format!(
-            "resolution must be auto, in_browser, extension, or provider (got '{}')",
+            "resolution must be auto, in_browser, extension, ocr, or provider (got '{}')",
             args.resolution
         ))
     })?;
@@ -611,6 +739,10 @@ pub async fn resolve_challenge(
     let try_in_browser = matches!(resolution, Resolution::Auto | Resolution::InBrowser)
         && challenge_type != ChallengeKind::CustomImage;
     let try_extension = matches!(resolution, Resolution::Auto | Resolution::Extension);
+    // The OCR tier reads an image, so it only applies to the text families. In
+    // `auto` it runs before the extension because it is local and free.
+    let try_ocr = matches!(resolution, Resolution::Auto | Resolution::Ocr)
+        && matches!(kind, CaptchaKind::ImageText | CaptchaKind::NumericText);
     let try_provider = matches!(resolution, Resolution::Auto | Resolution::Provider);
 
     // Path 1: in-browser solving. A custom image challenge has no widget to
@@ -674,7 +806,26 @@ pub async fn resolve_challenge(
         }
     }
 
-    // Path 2: a solver extension from the UC-2 catalogue.
+    // Path 2: the local CPU OCR tier. Free and fast, so it runs before the
+    // extension for the text families.
+    if try_ocr {
+        let step = resolve_via_ocr(&mut session.cdp).await;
+        let typed = step.get("typed").and_then(Value::as_bool).unwrap_or(false);
+        steps.push(step);
+        if typed {
+            return Ok(json!({
+                "session_id": session_id,
+                "challenge_type": challenge_type_name,
+                "captcha_kind": kind.as_str(),
+                "resolved": true,
+                "resolved_by": "ocr",
+                "page_url": page_url,
+                "steps": steps,
+            }));
+        }
+    }
+
+    // Path 3: a solver extension from the UC-2 catalogue.
     if try_extension {
         let secrets = args
             .solver_secrets
@@ -709,7 +860,7 @@ pub async fn resolve_challenge(
         }
     }
 
-    // Path 3: the local Claude OCR bridge, health-checked only.
+    // Path 4: the local Claude OCR bridge, health-checked only.
     if args.use_claude_proxy {
         let client = reqwest::Client::new();
         let defaults = proxy_defaults();
@@ -723,7 +874,7 @@ pub async fn resolve_challenge(
         }));
     }
 
-    // Path 4: a provider API.
+    // Path 5: a provider API.
     let service = resolve_service(args.provider.as_deref());
     let api_key = resolve_api_key(args.api_key.as_deref());
     let task_type = task_type_for(challenge_type, args.task_type.as_deref());
@@ -932,8 +1083,17 @@ mod tests {
     fn resolution_paths_parse() {
         assert_eq!(Resolution::parse("auto"), Some(Resolution::Auto));
         assert_eq!(Resolution::parse("EXTENSION"), Some(Resolution::Extension));
+        assert_eq!(Resolution::parse("ocr"), Some(Resolution::Ocr));
+        assert_eq!(Resolution::parse("local_ocr"), Some(Resolution::Ocr));
         assert_eq!(Resolution::parse("provider"), Some(Resolution::Provider));
         assert_eq!(Resolution::parse("telepathy"), None);
+    }
+
+    #[test]
+    fn text_captcha_probe_tags_image_and_input() {
+        assert!(TEXT_CAPTCHA_PROBE.contains("data-uc-captcha-image"));
+        assert!(TEXT_CAPTCHA_PROBE.contains("data-uc-captcha-input"));
+        assert!(TEXT_CAPTCHA_PROBE.contains("document.images"));
     }
 
     #[test]

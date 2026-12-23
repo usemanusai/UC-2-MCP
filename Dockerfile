@@ -66,6 +66,26 @@ RUN apt-get update \
 # The server binary lives in the image, never in a writable task directory.
 COPY --from=build /src/target/release/uc-mcp /usr/local/bin/uc-mcp
 
+# The local OCR tier is a Python child process. It is opt-in because ONNX
+# Runtime and the PP-OCRv6 models add a few hundred megabytes to an image that
+# already carries Chrome, and a deployment that never meets a text CAPTCHA
+# should not pay for it. Build with --build-arg UC_OCR_DEPS=1 to include it.
+ARG UC_OCR_DEPS=0
+COPY vendor/UC-2/requirements-ocr.txt /opt/uc-ocr/requirements-ocr.txt
+COPY vendor/UC-2/ai_captcha /opt/uc-ocr/ai_captcha
+RUN if [ "$UC_OCR_DEPS" = "1" ]; then \
+        apt-get update \
+        && apt-get install -y --no-install-recommends python3 python3-pip python3-venv \
+        && python3 -m venv /opt/uc-ocr/venv \
+        && /opt/uc-ocr/venv/bin/pip install --no-cache-dir -r /opt/uc-ocr/requirements-ocr.txt \
+        && rm -rf /var/lib/apt/lists/*; \
+    fi
+
+# The tier's default command is `python -m ai_captcha.ocr_cli`, so the venv has
+# to be on PATH and the UC-2 Python package importable.
+ENV PATH=/opt/uc-ocr/venv/bin:$PATH \
+    PYTHONPATH=/opt/uc-ocr
+
 # ARTEX runs MCP containers as 10001:10001 with a read-only rootfs. Chrome needs
 # a writable home for its crash database; /home/exec is the tmpfs ARTEX mounts
 # for exactly this.
