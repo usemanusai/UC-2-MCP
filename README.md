@@ -2,65 +2,97 @@
 
 [![CI](https://github.com/usemanusai/UC-2-MCP/actions/workflows/ci.yml/badge.svg)](https://github.com/usemanusai/UC-2-MCP/actions/workflows/ci.yml)
 
-A Model Context Protocol server that exposes the [UC-2](https://github.com/usemanusai/UC-2)
-stealth browser engine to [ARTEX-RAVERSE](https://github.com/usemanusai/ARTEX-RAVERSE)
-worker agents.
+**A stealth browser for AI agents, over the Model Context Protocol.**
 
-The server is a façade. Every tool delegates to an existing UC-2 crate and adds
-only the MCP surface: typed JSON schemas, browser session lifetime, and SQLite
-telemetry. No browser logic, selector corpus, or interaction model is
-reimplemented here.
+Most browser-automation MCP servers drive a headless Chromium that a
+fingerprinting script spots in one line. This one wraps the
+[UC-2](https://github.com/usemanusai/UC-2) engine: real Chrome, human-shaped
+input, patched fingerprints, and a challenge resolver that reports what it
+actually did instead of claiming a solve.
+
+Built for [ARTEX-RAVERSE](https://github.com/usemanusai/ARTEX-RAVERSE) worker
+agents. Works from any MCP client.
+
+## Quickstart
+
+```bash
+git clone --recurse-submodules https://github.com/usemanusai/uc-2-mcp.git
+cd uc-2-mcp
+cargo build --release -p uc-mcp
+./target/release/uc-mcp --transport stdio
+```
+
+Point your MCP client at that command. Then:
+
+```jsonc
+// 1. Start a browser. Returns a session_id every other tool accepts.
+{"name": "mcp_uc_browser_launch", "arguments": {"target_url": "https://example.com"}}
+
+// 2. Patch the fingerprint before the page can read it.
+{"name": "mcp_uc_browser_stealth", "arguments": {"install_mode": "both", "probe": true}}
+
+// 3. Drive it like a person.
+{"name": "mcp_uc_interact_human", "arguments": {"action": "type", "selector": "#email", "text_content": "a@b.c"}}
+```
+
+`--list-tools` prints the registered names and exits.
 
 ## Demo
 
-Both clips are real captures from the container image driving the
-[test lab](https://uc-test.zero-api.dev), a Cloudflare-hosted set of target pages
-built for this server. Nothing here is a mockup.
+A real capture from the container image driving the
+[test lab](https://uc-test.zero-api.dev) — a Cloudflare-hosted set of target
+pages built for this server. Not a mockup.
 
-**Human-like login.** `mcp_uc_interact_human` types with Gaussian inter-key
-timing and submits; the lab sets a session cookie and redirects to the protected
-page.
+`mcp_uc_interact_human` types with Gaussian inter-key timing and submits; the lab
+sets a session cookie and redirects to the protected page.
 
 ![Human-like login against the test lab](docs/assets/login.gif)
 
-**A managed challenge, reported honestly.** The same session against a path
-behind a real Cloudflare WAF managed challenge. The browser reaches the
-interstitial and `mcp_uc_resolve_challenge` walks every resolution path, then
-reports what each one actually did — `detected: "interstitial"`,
-`outcome: "failed"`, and a hint naming the egress ASN as the deciding variable.
-A solver that claimed a token here would be lying.
-
-![Cloudflare managed challenge detection](docs/assets/challenge.gif)
-
-The lab itself, with the target pages these clips run against:
+The lab, with the target pages these clips run against:
 
 ![The UC-2 test lab index](docs/assets/lab-index.png)
 
-## What it exposes
+## What it does
 
-| Tool | UC-2 subsystem | What it does |
-| :--- | :--- | :--- |
-| `mcp_uc_browser_launch` | `uc-browser` | Starts Chrome with stealth flags, an isolated profile, and the ARTEX egress proxy; attaches a CDP page session. |
-| `mcp_uc_browser_stealth` | `uc-browser` | Applies the navigator/WebGL/canvas/audio fingerprint patches to the current document and every later one. |
-| `mcp_uc_locate_element` | `uc-kernel`, `uc-browser` | Three-tier resolution: explicit selector, 510-selector heuristic corpus, then DOM tree search. |
-| `mcp_uc_extract_accessibility_tree` | `uc-browser` (CDP) | Returns the page's accessibility node graph. |
-| `mcp_uc_interact_human` | `uc-browser`, `uc-personas` | Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling. |
-| `mcp_uc_resolve_challenge` | `uc-browser`, `uc-captcha` | In-browser solving, the Claude OCR proxy bridge, then provider APIs. |
-| `mcp_uc_configure_proxy` | `uc-core`, `uc-browser` | Loads and rotates proxies, validates residential ASN quality, reports the egress binding. |
-| `mcp_uc_seed_session` | `uc-env` | Writes Chrome `Preferences`, downloads and installs solver packages, prepares an isolated profile. |
-| `mcp_uc_list_solvers` | `uc-env` | Lists the eight solver extensions with their CAPTCHA capabilities, host scopes, and required credentials. |
-| `mcp_uc_export_telemetry` | `uc-reporting` | Exports tool-call records and CAPTCHA solver statistics as JSON or CSV. |
-| `mcp_uc_navigate` | `uc-browser` | Navigates and waits for `readyState === "complete"`. |
-| `mcp_uc_screenshot` | `uc-browser` | Captures a PNG inline or to disk for evidence binding. |
-| `mcp_uc_browser_close` | `uc-browser` | Terminates one session or all of them. |
-| `mcp_uc_list_sessions` | — | Lists live sessions, ports, profiles, and call counts. |
+| Capability | How |
+| :--- | :--- |
+| **Real Chrome, not a headless shell** | Launches branded Chrome with stealth flags and an isolated profile, headless or headful under `Xvfb`. |
+| **Fingerprint patches** | Rewrites `navigator`, WebGL, canvas and audio surfaces before the page's own scripts run. |
+| **Human-shaped input** | Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling. |
+| **Element resolution that survives redesigns** | Explicit selector, then a 510-selector heuristic corpus, then DOM tree search. |
+| **Challenge handling with a paper trail** | In-browser solving, then eight Chrome Web Store resolvers, then a Claude OCR bridge, then provider APIs — each path reports its own outcome. |
+| **Egress control** | Proxy rotation, residential ASN validation, and a per-task recording proxy. |
+| **Evidence** | PNG screenshots and a SQLite tool-call ledger, exportable as JSON or CSV. |
 
-## The eight solver resolvers
+## Tools
 
-UC-2 ships a curated catalogue of eight Chrome Web Store solver extensions
-(`uc_env::solvers::SOLVERS`). `mcp_uc_list_solvers` exposes it, `mcp_uc_seed_session`
-downloads and installs packages, and `mcp_uc_resolve_challenge` activates one
-through the `Extensions` CDP domain.
+| Tool | What it does |
+| :--- | :--- |
+| `mcp_uc_browser_launch` | Starts Chrome with stealth flags, an isolated profile, and the egress proxy; attaches a CDP page session. |
+| `mcp_uc_browser_stealth` | Applies the navigator/WebGL/canvas/audio patches to the current document and every later one. |
+| `mcp_uc_locate_element` | Three-tier resolution: explicit selector, 510-selector corpus, DOM tree search. |
+| `mcp_uc_extract_accessibility_tree` | Returns the page's accessibility node graph. |
+| `mcp_uc_interact_human` | Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling. |
+| `mcp_uc_resolve_challenge` | In-browser solving, the Claude OCR proxy bridge, then provider APIs. |
+| `mcp_uc_configure_proxy` | Loads and rotates proxies, validates residential ASN quality, reports the egress binding. |
+| `mcp_uc_seed_session` | Writes Chrome `Preferences`, downloads and installs solver packages, prepares an isolated profile. |
+| `mcp_uc_list_solvers` | Lists the eight solver extensions with their capabilities, host scopes, and required credentials. |
+| `mcp_uc_export_telemetry` | Exports tool-call records and solver statistics as JSON or CSV. |
+| `mcp_uc_navigate` | Navigates and waits for `readyState === "complete"`. |
+| `mcp_uc_screenshot` | Captures a PNG inline or to disk for evidence binding. |
+| `mcp_uc_browser_close` | Terminates one session or all of them. |
+| `mcp_uc_list_sessions` | Lists live sessions, ports, profiles, and call counts. |
+
+Every tool delegates to an existing UC-2 crate and adds only the MCP surface:
+typed JSON schemas, session lifetime, and telemetry. No browser logic, selector
+corpus, or interaction model is reimplemented here.
+
+## Solver extensions
+
+UC-2 ships a curated catalogue of eight Chrome Web Store resolvers
+(`uc_env::solvers::SOLVERS`). `mcp_uc_list_solvers` exposes it,
+`mcp_uc_seed_session` downloads and installs packages, and
+`mcp_uc_resolve_challenge` activates one through the `Extensions` CDP domain.
 
 | Slug | Handles | Priority | Needs |
 | :--- | :--- | :--- | :--- |
@@ -83,25 +115,21 @@ Credentials come from the environment (`UC_AI_PROVIDER`, `UC_AI_API_KEY`,
 `UC_AIMS_USERNAME`, ...) or from the `solver_secrets` argument, which overrides
 the environment per call.
 
-### Loading extensions on modern Chrome
-
-Branded Chrome 137 and later **ignore `--load-extension`**; the
-`--disable-features=DisableLoadExtensionCommandLineSwitch` workaround stopped
-working in Chrome 139. The supported path is `Extensions.loadUnpacked` over the
-browser-level CDP connection, which needs `--enable-unsafe-extension-debugging`.
-
-`mcp_uc_browser_launch` therefore passes both flags and loads every
-`extension_dirs` entry through `Extensions.loadUnpacked` after Chrome is up,
-reporting the resulting IDs under `extensions`. `mcp_uc_resolve_challenge` can
-also load packages into a running browser through its `solver_dirs` argument.
+**Loading extensions on modern Chrome.** Branded Chrome 137 and later ignore
+`--load-extension`, and the `--disable-features=DisableLoadExtensionCommandLineSwitch`
+workaround stopped working in Chrome 139. The supported path is
+`Extensions.loadUnpacked` over the browser-level CDP connection, which needs
+`--enable-unsafe-extension-debugging`. `mcp_uc_browser_launch` passes both flags
+and loads every `extension_dirs` entry after Chrome is up, reporting the
+resulting IDs under `extensions`.
 
 ## Session model
 
 MCP calls are independent messages, so a launched browser has to outlive the
 `tools/call` that started it. `mcp_uc_browser_launch` returns a `session_id`;
 every other tool accepts it and falls back to the most recently launched session
-when it is omitted. That keeps single-browser workers free of bookkeeping while
-still supporting concurrent sessions.
+when it is omitted. Single-browser workers stay free of bookkeeping, and
+concurrent sessions still work.
 
 ```mermaid
 flowchart LR
@@ -113,7 +141,7 @@ flowchart LR
   W["Worker goroutine<br/>claims a navigation intent"];
   end
   subgraph MCP["uc-mcp server"]
-  T["Tool registry<br/>13 typed tools"];
+  T["Tool registry<br/>14 typed tools"];
   R["Session registry<br/>browser plus CDP page"];
   D["Telemetry<br/>SQLite tool-call ledger"];
   end
@@ -142,39 +170,7 @@ flowchart LR
   class X proxy;
 ```
 
-## Build
-
-The UC-2 engine is vendored as a git submodule so the crate graph is
-reproducible:
-
-```bash
-git clone --recurse-submodules https://github.com/usemanusai/uc-2-mcp.git
-cd uc-2-mcp
-cargo build --release -p uc-mcp
-```
-
-If you cloned without `--recurse-submodules`:
-
-```bash
-git submodule update --init --recursive
-```
-
-The binary lands at `target/release/uc-mcp`.
-
-## Run
-
-```bash
-# STDIO, the way ARTEX launches child-process servers
-./target/release/uc-mcp --transport stdio
-
-# Streamable HTTP, for a containerised server
-./target/release/uc-mcp --transport http --bind 0.0.0.0 --port 8790
-```
-
-`--list-tools` prints the registered tool names and exits, which is handy for
-generating ARTEX's anti-polling configuration.
-
-### Configuration
+## Configuration
 
 Every knob is an environment variable, because ARTEX passes configuration through
 the `env` block of its `mcp_servers` row.
@@ -192,17 +188,49 @@ the `env` block of its `mcp_servers` row.
 | `UC_CAPTCHA_API_KEY` | unset | Provider API key. |
 | `RUST_LOG` | `info` | Log filter; logs go to stderr so STDIO stays clean. |
 
-## ARTEX integration
+## Limitations
+
+Stated plainly, because a browser-automation stack that hides these wastes your
+time later.
+
+**A Cloudflare managed challenge or Turnstile widget needs residential egress.**
+The decision is made from IP reputation, TLS and browser fingerprint, and a
+proof-of-work token — there is no puzzle to solve. From a datacenter ASN the
+interstitial never clears, in headless or headful mode. `mcp_uc_resolve_challenge`
+walks every path and reports what each did rather than claiming a solve:
+
+![Managed challenge detection](docs/assets/challenge.gif)
+
+```json
+{"resolved": false,
+ "steps": [
+   {"path": "in_browser", "detected": "interstitial", "outcome": "failed", "attempts": 5},
+   {"path": "extension", "activated": false, "error": "no loaded extension handles recaptcha"},
+   {"path": "claude_proxy_bridge", "healthy": false},
+   {"path": "provider_api", "service": "capsolver", "error": "no API key"}]}
+```
+
+Point the task at a residential or mobile egress and the same challenge clears.
+[docs/artex-deployment.md](docs/artex-deployment.md) covers the options, including
+running the bundled CONNECT proxy on a line you already have.
+
+**Image-grid CAPTCHAs are covered by extensions, not by the server.** When an
+extension loads but produces no token, `skills/captcha-vision-solve/` is an ARTEX
+skill that drives the widget with screenshots and coordinate clicks so the
+agent's own vision model can classify the tiles.
+
+**Provider solving needs a key.** The `provider` path is inert without
+`UC_CAPTCHA_API_KEY`, and ARTEX's runner profile rejects credential-shaped
+environment names, so keys have to come through `solver_secrets` per call.
+
+## Deploying into ARTEX
 
 ARTEX runs stdio MCP servers as **per-task containers**, not as child processes
 of the worker. The container entrypoint is `artex-mcp-bridge`, which spawns this
-server and re-exposes its tools over a task-private socket. That means the
-deployment unit is a container image, not a binary path.
+server and re-exposes its tools over a task-private socket. The deployment unit
+is a container image, not a binary path.
 
-**[docs/artex-deployment.md](docs/artex-deployment.md)** covers it end to end:
-building the image on top of ARTEX's MCP runtime, the runner profile, the panel
-registration, and what each container constraint means for a browser engine.
-
+**[docs/artex-deployment.md](docs/artex-deployment.md)** covers it end to end.
 The short version:
 
 ```sh
@@ -272,7 +300,7 @@ The values must be the **qualified** names. ARTEX matches these lists with
 `strings.EqualFold` against the full `mcp__server__tool` string, so the bare
 `mcp_uc_resolve_challenge` from the design document never matches.
 
-## Verification
+## Development
 
 ```bash
 cargo test -p uc-mcp                                 # 46 unit tests
@@ -296,12 +324,23 @@ Chrome Web Store, seeds a profile with it, launches Chrome, asserts the package
 loaded over CDP, and drives `mcp_uc_resolve_challenge` down the extension path.
 It needs network access to the Chrome Web Store.
 
-`scripts/residential-egress-proxy.js` is not a test: it is a dependency-free
-HTTP CONNECT proxy for running a deployment's egress through a residential line
-when a target sits behind a Cloudflare challenge. See
-`docs/artex-deployment.md`, "Residential egress without buying a proxy".
+### Layout
 
-## Where this differs from the design document
+```
+crates/uc-mcp/src/
+├── main.rs        CLI, logging, transport selection
+├── lib.rs         public surface and the tool-name registry
+├── config.rs      environment configuration
+├── error.rs       error taxonomy and JSON-RPC mapping
+├── session.rs     browser session registry
+├── state.rs       shared server state
+├── telemetry.rs   SQLite tool-call ledger and export
+├── transport.rs   STDIO and Streamable HTTP
+├── server.rs      tool registry and handshake metadata
+└── tools/         one module per UC-2 subsystem, plus solvers.rs
+```
+
+### Notes on the design document
 
 The specification in `uc2-mcp-server-dev-instructions.md` is a design target, not
 a description of the current repositories. Four points needed a decision:
@@ -332,22 +371,6 @@ have shipped broken on the first.
 The tool names and input schemas from section 5 of the specification are
 implemented verbatim, with `session_id` added as an optional field on every tool
 that needs a browser.
-
-## Layout
-
-```
-crates/uc-mcp/src/
-├── main.rs        CLI, logging, transport selection
-├── lib.rs         public surface and the tool-name registry
-├── config.rs      environment configuration
-├── error.rs       error taxonomy and JSON-RPC mapping
-├── session.rs     browser session registry
-├── state.rs       shared server state
-├── telemetry.rs   SQLite tool-call ledger and export
-├── transport.rs   STDIO and Streamable HTTP
-├── server.rs      tool registry and handshake metadata
-└── tools/         one module per UC-2 subsystem, plus solvers.rs
-```
 
 ## Licence
 
