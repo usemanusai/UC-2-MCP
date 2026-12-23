@@ -226,6 +226,24 @@ Give the extension path room. On the 2-CPU container cap the reCAPTCHA model
 needs more than the 90-second default: `extension_timeout_secs: 180` solved
 reCAPTCHA, and Turnstile cleared inside 120 seconds.
 
+### Vision fallback for image grids
+
+When an extension loads but produces no token, the remaining option for an
+image-grid widget is to look at it. `skills/captcha-vision-solve/` is an ARTEX
+skill that drives the widget with screenshots and coordinate clicks, so the
+agent's own vision model classifies the tiles and `mcp_uc_interact_human` clicks
+them. No solver API and no credits.
+
+```sh
+cp -r skills/captcha-vision-solve /opt/artex/skills/
+```
+
+It covers reCAPTCHA v2 and enterprise image grids, hCaptcha image grids, and any
+"select all images with X" widget. It does **not** cover Cloudflare managed
+challenges, Turnstile, or reCAPTCHA v3 — those show no puzzle, so there is
+nothing to classify and the skill says so instead of burning attempts. The
+blocker there is the egress ASN, which is the subject of the section above.
+
 ### hCaptcha
 
 No extension in the UC-2 catalogue declares the hCaptcha capability, so
