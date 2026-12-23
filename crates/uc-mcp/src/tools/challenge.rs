@@ -478,12 +478,22 @@ async fn resolve_via_extension(
     }
 
     // Give the extension time to act, then check whether the challenge cleared.
+    // `detect_challenge` only knows Cloudflare's interstitial and Turnstile, so
+    // a reCAPTCHA or hCaptcha page reads as "no challenge" on the first poll and
+    // the wait would end before the extension had a chance to run.
     let deadline = std::time::Instant::now() + timeout;
     let mut cleared = false;
     let mut polls = 0u32;
+    let mut widget_seen = false;
+    let mut token_seen = false;
     while std::time::Instant::now() < deadline {
         polls += 1;
-        if detect_challenge(&mut session.cdp).await.is_none() {
+        let widget = widget_present(&mut session.cdp, kind).await;
+        let token = token_present(&mut session.cdp, kind).await;
+        widget_seen = widget;
+        token_seen = token;
+        let cloudflare_clear = detect_challenge(&mut session.cdp).await.is_none();
+        if token || (!widget && cloudflare_clear) {
             cleared = true;
             break;
         }
@@ -507,6 +517,8 @@ async fn resolve_via_extension(
         "storage_documents_written": documents_written,
         "storage_error": storage_error,
         "cleared": cleared,
+        "widget_present": widget_seen,
+        "token_present": token_seen,
         "polls": polls,
     })
 }
