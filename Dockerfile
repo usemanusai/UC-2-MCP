@@ -73,11 +73,15 @@ COPY --from=build /src/target/release/uc-mcp /usr/local/bin/uc-mcp
 ARG UC_OCR_DEPS=0
 COPY vendor/UC-2/requirements-ocr.txt /opt/uc-ocr/requirements-ocr.txt
 COPY vendor/UC-2/ai_captcha /opt/uc-ocr/ai_captcha
+# `onnxruntime` is installed alongside the requirements file because rapidocr
+# 3.10 does not declare it: the wheel lists opencv, Pillow, Shapely and friends
+# but leaves the inference engine to the caller, so `pip install rapidocr` alone
+# yields a package whose every detection raises "onnxruntime is not installed".
 RUN if [ "$UC_OCR_DEPS" = "1" ]; then \
         apt-get update \
         && apt-get install -y --no-install-recommends python3 python3-pip python3-venv \
         && python3 -m venv /opt/uc-ocr/venv \
-        && /opt/uc-ocr/venv/bin/pip install --no-cache-dir -r /opt/uc-ocr/requirements-ocr.txt \
+        && /opt/uc-ocr/venv/bin/pip install --no-cache-dir -r /opt/uc-ocr/requirements-ocr.txt onnxruntime \
         && rm -rf /var/lib/apt/lists/*; \
     fi
 
