@@ -363,6 +363,38 @@ async fn probe_widget(session: &mut uc_browser::CdpSession, kind: CaptchaKind) -
     (widget, token)
 }
 
+/// Poll until the challenge clears, the token appears, or `timeout` elapses.
+///
+/// `detect_challenge` only knows Cloudflare's interstitial and Turnstile, so a
+/// reCAPTCHA or hCaptcha page reads as "no challenge" on the first poll and the
+/// wait would end before the extension had a chance to run. The widget probe is
+/// what keeps the loop honest for every family.
+async fn poll_for_clear(
+    session: &mut crate::session::BrowserSession,
+    kind: CaptchaKind,
+    timeout: Duration,
+) -> (bool, bool, bool, u32) {
+    let deadline = std::time::Instant::now() + timeout;
+    let mut cleared = false;
+    let mut polls = 0u32;
+    let mut widget_seen = false;
+    let mut token_seen = false;
+    while std::time::Instant::now() < deadline {
+        polls += 1;
+        let widget = widget_present(&mut session.cdp, kind).await;
+        let token = token_present(&mut session.cdp, kind).await;
+        widget_seen = widget;
+        token_seen = token;
+        let cloudflare_clear = detect_challenge(&mut session.cdp).await.is_none();
+        if token || (!widget && cloudflare_clear) {
+            cleared = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    (cleared, widget_seen, token_seen, polls)
+}
+
 /// Activate a solver extension and wait for it to clear the challenge.
 async fn resolve_via_extension(
     session: &mut crate::session::BrowserSession,
@@ -436,6 +468,34 @@ async fn resolve_via_extension(
         .min_by_key(|(_, solver)| solver.priority);
 
     let Some((extension, solver)) = candidate else {
+        // An operator can hand us an unpacked extension the catalogue does not
+        // know — hCaptcha has no catalogue entry at all. It is already loaded
+        // above, so poll for the widget or token it produces instead of
+        // refusing the family outright.
+        let operator_loaded = newly_loaded
+            .iter()
+            .any(|entry| entry.get("loaded").and_then(Value::as_bool) == Some(true));
+        if operator_loaded {
+            let (cleared, widget_seen, token_seen, polls) =
+                poll_for_clear(session, kind, timeout).await;
+            return json!({
+                "path": "extension",
+                "activated": true,
+                "captcha_kind": kind.as_str(),
+                "host": host,
+                "solver": null,
+                "operator_supplied": true,
+                "newly_loaded": newly_loaded,
+                "loaded_solvers": loaded_solvers,
+                "missing_secrets": [],
+                "storage_documents_written": 0,
+                "storage_error": null,
+                "cleared": cleared,
+                "widget_present": widget_seen,
+                "token_present": token_seen,
+                "polls": polls,
+            });
+        }
         let recommended = select_solver(kind, host, pinned).map(|solver| solver.slug);
         return json!({
             "path": "extension",
@@ -451,7 +511,7 @@ async fn resolve_via_extension(
                     kind.as_str()
                 ),
                 None => format!(
-                    "no extension in the UC-2 catalogue handles {}; use the provider path",
+                    "no extension in the UC-2 catalogue handles {}; pass the unpacked extension in solver_dirs, or use the provider path",
                     kind.as_str()
                 ),
             },
@@ -478,27 +538,7 @@ async fn resolve_via_extension(
     }
 
     // Give the extension time to act, then check whether the challenge cleared.
-    // `detect_challenge` only knows Cloudflare's interstitial and Turnstile, so
-    // a reCAPTCHA or hCaptcha page reads as "no challenge" on the first poll and
-    // the wait would end before the extension had a chance to run.
-    let deadline = std::time::Instant::now() + timeout;
-    let mut cleared = false;
-    let mut polls = 0u32;
-    let mut widget_seen = false;
-    let mut token_seen = false;
-    while std::time::Instant::now() < deadline {
-        polls += 1;
-        let widget = widget_present(&mut session.cdp, kind).await;
-        let token = token_present(&mut session.cdp, kind).await;
-        widget_seen = widget;
-        token_seen = token;
-        let cloudflare_clear = detect_challenge(&mut session.cdp).await.is_none();
-        if token || (!widget && cloudflare_clear) {
-            cleared = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(2)).await;
-    }
+    let (cleared, widget_seen, token_seen, polls) = poll_for_clear(session, kind, timeout).await;
 
     json!({
         "path": "extension",
@@ -593,7 +633,7 @@ pub async fn resolve_challenge(
             SolveOutcome::NotDetected => !widget,
             _ => outcome.is_clear() || token,
         };
-        steps.push(json!({
+        let mut step = json!({
             "path": "in_browser",
             "detected": detected.map(|kind| kind.label()),
             "outcome": match outcome {
@@ -607,7 +647,20 @@ pub async fn resolve_challenge(
             },
             "widget_present": widget,
             "token_present": token,
-        }));
+        });
+        // A managed challenge has no widget to click: it clears when Cloudflare's
+        // own scoring accepts the browser, and the largest input to that score is
+        // the egress IP. Say so instead of leaving "failed" to read as a solver
+        // bug the operator should keep retrying.
+        if !clear && detected.is_some() && !widget {
+            step["hint"] = json!(
+                "the interstitial persisted with no widget to click, which is a Cloudflare \
+                 managed challenge: it clears on browser and egress reputation, not on a solve. \
+                 Check the egress IP's ASN first (a datacenter range is scored as a bot), then \
+                 retry with headless_mode=false and a residential proxy."
+            );
+        }
+        steps.push(step);
         if clear {
             return Ok(json!({
                 "session_id": session_id,

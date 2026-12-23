@@ -33,6 +33,33 @@ docker build -t artex-mcp-uc:local .
 For production, pin both images by digest. The runner never pulls images on
 demand, so they must already exist on its Docker engine.
 
+### Published images
+
+Every `v*` tag publishes a multi-stage image to GHCR and records its digest on
+the GitHub release (`.github/workflows/release.yml`). The base is built from a
+pinned ARTEX-RAVERSE commit inside the workflow, so a tag reproduces the same
+image without a local ARTEX checkout:
+
+```sh
+docker pull ghcr.io/usemanusai/uc-2-mcp@sha256:<digest from the release>
+docker tag  ghcr.io/usemanusai/uc-2-mcp@sha256:<digest> artex-mcp-uc:local
+```
+
+Pin the digest, never `:latest`: the runner profile names the tag, and a moving
+tag silently changes what every task executes.
+
+### Headful mode and Xvfb
+
+The image ships `Xvfb`. `mcp_uc_browser_launch` with `headless_mode: false`
+starts a virtual display on demand (`crates/uc-mcp/src/display.rs`) and points
+`DISPLAY` at it, so a headful Chrome runs inside the read-only task container.
+
+This matters for Cloudflare: a managed challenge clears for a headful browser
+and does not clear for `--headless=new`, which is what the challenge is designed
+to detect. Use `headless_mode: false` when the target sits behind a managed
+challenge; keep `true` for everything else, because headful costs a display
+server and a larger screenshot surface.
+
 ## 2. Register the runner profile
 
 The runner reads `ARTEX_MCP_PROFILES_FILE` at startup. The profile — not the
@@ -198,6 +225,61 @@ js.hcaptcha.com             hCaptcha
 Give the extension path room. On the 2-CPU container cap the reCAPTCHA model
 needs more than the 90-second default: `extension_timeout_secs: 180` solved
 reCAPTCHA, and Turnstile cleared inside 120 seconds.
+
+### hCaptcha
+
+No extension in the UC-2 catalogue declares the hCaptcha capability, so
+`mcp_uc_list_solvers` reports `hcaptcha` under `uncovered_kinds` and
+`mcp_uc_resolve_challenge` cannot pick one by family. That is a catalogue gap,
+not a server limitation: an operator can supply any unpacked hCaptcha extension
+and the server drives it.
+
+```jsonc
+// 1. Unpack the extension into the task workspace, then:
+{ "name": "mcp_uc_browser_launch",
+  "arguments": { "target_url": "https://target/hcaptcha", "headless_mode": false,
+                 "extension_dirs": ["/workspace/ext/hcaptcha-solver"] } }
+
+// 2. Resolve it. No catalogue solver handles the family, so the server polls
+//    the operator-supplied extension for the widget and the token.
+{ "name": "mcp_uc_resolve_challenge",
+  "arguments": { "challenge_type": "standard_verification", "captcha_kind": "hcaptcha",
+                 "resolution": "extension", "extension_timeout_secs": 180 } }
+```
+
+The result carries `"operator_supplied": true` and `"solver": null` so the
+report never claims a catalogue solver did the work. `cleared` and
+`token_present` are still measured from the page, so a silent failure stays
+visible.
+
+### Managed challenges
+
+A Cloudflare WAF managed challenge is not a widget: there is nothing to click
+and no site key to hand a solver. It clears when Cloudflare's own scoring
+accepts the browser, which means the browser has to look like a real one.
+
+Measured on the test lab (`/challenge`, `managed_challenge` WAF rule):
+
+| Browser | Egress | Result |
+| :--- | :--- | :--- |
+| `--headless=new` | task egress proxy | stays on "Just a moment…" |
+| `--headless=new` | direct from the VPS | stays on "Just a moment…" |
+| headful (Xvfb) | task egress proxy | stays on "Just a moment…" |
+| headful (Xvfb) | direct from the VPS | stays on "Just a moment…" |
+| headful, desktop Chrome | residential IP | cleared in under 10 s |
+
+The VPS egress is `AS24940 Hetzner Online GmbH`. Cloudflare scores a datacenter
+ASN as a bot, so the challenge never clears from it no matter what the browser
+does — the deciding variable is the egress IP, not the browser mode. The same
+page clears immediately for a real browser on a residential connection, which
+proves the WAF rule and the lab are correct.
+
+So: launch with `headless_mode: false` (a managed challenge is a real browser
+check, and headful is the closer match), and route the task through a
+residential or mobile egress with `mcp_uc_configure_proxy` or the profile's
+`egress_proxy`. Without that, treat a persistent interstitial as an
+egress-reputation signal rather than a solver bug — `mcp_uc_resolve_challenge`
+reports `detected: "interstitial"` with `outcome: "failed"` and a hint saying so.
 
 ### Credentials
 

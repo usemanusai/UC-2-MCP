@@ -49,7 +49,10 @@ through the `Extensions` CDP domain.
 | `universal-captcha-detector` | detection only | 40 | — |
 
 hCaptcha has **no** extension in the catalogue; `mcp_uc_list_solvers` reports it
-under `uncovered_kinds`, and the provider API path covers it.
+under `uncovered_kinds`. That is a catalogue gap, not a server limit: pass any
+unpacked hCaptcha extension in `solver_dirs` and `mcp_uc_resolve_challenge`
+drives it, reporting `"operator_supplied": true` with `"solver": null` so the
+result never claims a catalogue solver did the work.
 
 Credentials come from the environment (`UC_AI_PROVIDER`, `UC_AI_API_KEY`,
 `UC_AIMS_USERNAME`, ...) or from the `solver_secrets` argument, which overrides
@@ -205,7 +208,9 @@ Three constraints shape the deployment:
 - **The rootfs is read-only.** Profiles and telemetry go to `/workspace`, which
   the image sets through `UC_MCP_PROFILE_ROOT` and `UC_MCP_TELEMETRY_DB`.
 - **Capabilities are dropped**, so Chrome's namespace sandbox cannot start.
-  Launch with `headless_mode: true`, which adds `--no-sandbox`.
+  Both launch modes pass `--no-sandbox`; `headless_mode: true` also adds
+  `--headless=new`, and `headless_mode: false` starts an `Xvfb` display on
+  demand (`crates/uc-mcp/src/display.rs`) and reports it as `display`.
 - **The runner profile rejects credential-shaped env names** (`*_KEY`,
   `*_TOKEN`, `*_PASSWORD`, `*_SECRET`), so captcha provider keys and BYOK
   credentials cannot be supplied there. The secret-free extension resolvers and

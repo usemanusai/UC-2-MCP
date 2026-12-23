@@ -1,0 +1,149 @@
+name: Release
+
+# Tag-driven release: `git tag v1.2.3 && git push origin v1.2.3`.
+#
+# The image is not standalone — it derives from ARTEX-RAVERSE's MCP runtime
+# target, which supplies the stdio bridge and the exec wrapper. The workflow
+# builds that base from a pinned commit so a tag always reproduces the same
+# image, then publishes the result to GHCR with the digest recorded on the
+# release.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to publish (for example v1.0.0)"
+        required: true
+        type: string
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  # Pinned ARTEX-RAVERSE commit that supplies the MCP runtime base image.
+  # Bump deliberately: the base carries the bridge protocol the server speaks.
+  ARTEX_RAVERSE_REF: 56eac71
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  verify:
+    name: Verify the tagged tree
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Unit tests
+        run: cargo test --workspace
+
+  publish:
+    name: Build and publish the container image
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Resolve the release tag
+        id: tag
+        run: |
+          tag="${{ inputs.tag || github.ref_name }}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the pinned ARTEX-RAVERSE base
+        uses: actions/checkout@v4
+        with:
+          repository: usemanusai/ARTEX-RAVERSE
+          ref: ${{ env.ARTEX_RAVERSE_REF }}
+          path: .artex-base
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build the ARTEX MCP runtime base
+        uses: docker/build-push-action@v6
+        with:
+          context: .artex-base
+          file: .artex-base/Dockerfile.mcp-rea
+          target: runtime
+          load: true
+          tags: artex-mcp-runtime:local
+          cache-from: type=gha,scope=artex-base
+          cache-to: type=gha,mode=max,scope=artex-base
+
+      - name: Derive image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+            type=raw,value=latest
+
+      - name: Build and push
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          build-args: |
+            ARTEX_MCP_RUNTIME=artex-mcp-runtime:local
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=uc-mcp
+          cache-to: type=gha,mode=max,scope=uc-mcp
+
+      - name: Record the digest
+        run: |
+          echo "### Published image" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "${{ env.IMAGE }}@${{ steps.push.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create the GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          name: ${{ steps.tag.outputs.tag }}
+          generate_release_notes: true
+          body: |
+            Container image (pin this digest in the deployment):
+
+            ```
+            ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
+            ```
+
+            Built from ARTEX-RAVERSE `${{ env.ARTEX_RAVERSE_REF }}` for the MCP
+            runtime base. See `docs/artex-deployment.md` for the runner profile
+            and registration.

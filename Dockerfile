@@ -49,9 +49,11 @@ FROM ${ARTEX_MCP_RUNTIME} AS runtime
 USER root
 
 # Google Chrome from Google's own repository, so every shared library it needs
-# is resolved by the package rather than guessed at here.
+# is resolved by the package rather than guessed at here. `xvfb` supplies the
+# window server a headful Chrome needs: Cloudflare's managed challenge clears
+# for a headful browser and never clears for `--headless=new`.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+    && apt-get install -y --no-install-recommends ca-certificates curl gnupg xvfb \
     && install -d -m 0755 /usr/share/keyrings \
     && curl -fsSL https://dl.google.com/linux/linux_signing_key.pub \
         | gpg --dearmor -o /usr/share/keyrings/google-chrome.gpg \
