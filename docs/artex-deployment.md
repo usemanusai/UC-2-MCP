@@ -281,6 +281,49 @@ residential or mobile egress with `mcp_uc_configure_proxy` or the profile's
 egress-reputation signal rather than a solver bug — `mcp_uc_resolve_challenge`
 reports `detected: "interstitial"` with `outcome: "failed"` and a hint saying so.
 
+The same holds for a real Turnstile widget. An invisible-mode widget on a
+production site key issued a token in about ten seconds from a residential
+connection and never issued one from the VPS, in either browser mode. Every
+Turnstile mode consults the same bot score, so no widget configuration makes a
+datacenter IP pass.
+
+### Residential egress without buying a proxy
+
+A free proxy extension does not fix this. The extensions that hand out
+residential addresses are peer-to-peer networks that route traffic through
+uninvolved users' devices, which is the wrong place to send authorized
+penetration-test traffic, and the rest hand out the same datacenter ranges
+Cloudflare already scores as bots.
+
+What does work is a connection you already have. `scripts/residential-egress-proxy.js`
+is a dependency-free HTTP CONNECT proxy for a machine on a residential line —
+a laptop, or a phone hotspot:
+
+```sh
+# On the residential machine:
+node scripts/residential-egress-proxy.js --port 8899 --token "$(openssl rand -hex 16)"
+# It prints the egress IP and its ASN, so you can confirm it is residential.
+
+# Tunnel it to the VPS from the same machine (no inbound port needed):
+ssh -N -R 8899:127.0.0.1:8899 art@<vps>
+```
+
+Then point the task's egress at it. The proxy runs on the VPS host, so a task
+container reaches it through the Docker bridge gateway:
+
+```sh
+# On the VPS, in the ARTEX environment:
+ARTEX_EGRESS_PROXY_URL=http://172.17.0.1:8899
+```
+
+The proxy requires `Proxy-Authorization: Basic`, because a tunnelled port with
+no authentication is an open relay. Chromium sends the credentials when they are
+part of the proxy URL, so pass `http://user:<token>@172.17.0.1:8899` as the
+`egress_proxy` argument to `mcp_uc_browser_launch` instead of the bare host.
+
+Keep the tunnel up for the duration of a task: when it drops, the task's egress
+drops with it and the audit log shows the denials.
+
 ### Credentials
 
 The runner profile rejects credential-shaped environment names, so
