@@ -271,6 +271,11 @@ Chrome Web Store, seeds a profile with it, launches Chrome, asserts the package
 loaded over CDP, and drives `mcp_uc_resolve_challenge` down the extension path.
 It needs network access to the Chrome Web Store.
 
+`scripts/residential-egress-proxy.js` is not a test: it is a dependency-free
+HTTP CONNECT proxy for running a deployment's egress through a residential line
+when a target sits behind a Cloudflare challenge. See
+`docs/artex-deployment.md`, "Residential egress without buying a proxy".
+
 ## Where this differs from the design document
 
 The specification in `uc2-mcp-server-dev-instructions.md` is a design target, not
