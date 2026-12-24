@@ -19,6 +19,29 @@ use crate::state::ServerState;
 /// Path the Streamable HTTP transport is mounted on.
 pub const HTTP_PATH: &str = "/mcp";
 
+/// Host allow-list for the Streamable HTTP transport.
+///
+/// rmcp matches the request's `Host` header exactly. A wildcard bind accepts
+/// whatever address the container or host is reached on, so the list is left
+/// empty (rmcp treats an empty list as "allow all") and the caller warns that
+/// the transport has no authentication.
+pub fn allowed_hosts_for(bind: &str, port: u16) -> Vec<String> {
+    let trimmed = bind.trim();
+    if trimmed.is_empty() || matches!(trimmed, "0.0.0.0" | "::" | "[::]") {
+        return Vec::new();
+    }
+    let mut hosts = vec![
+        "localhost".to_string(),
+        "127.0.0.1".to_string(),
+        "::1".to_string(),
+    ];
+    if !hosts.iter().any(|host| host == trimmed) {
+        hosts.push(trimmed.to_string());
+    }
+    hosts.push(format!("{trimmed}:{port}"));
+    hosts
+}
+
 /// Serve MCP over STDIO until the client closes the pipe.
 pub async fn serve_stdio(state: Arc<ServerState>) -> anyhow::Result<()> {
     let server = UcMcpServer::new(Arc::clone(&state));
@@ -46,12 +69,12 @@ pub async fn serve_http(state: Arc<ServerState>, bind: &str, port: u16) -> anyho
     let mut http_config = StreamableHttpServerConfig::default();
     // The transport is bound to a container network, so the loopback-only
     // default would reject every request ARTEX sends.
-    http_config.allowed_hosts = vec![
-        "localhost".to_string(),
-        "127.0.0.1".to_string(),
-        bind.to_string(),
-        format!("{bind}:{port}"),
-    ];
+    http_config.allowed_hosts = allowed_hosts_for(bind, port);
+    if http_config.allowed_hosts.is_empty() {
+        tracing::warn!(
+            "[uc-mcp] HTTP transport is bound to {bind}:{port} with no Host allow-list and no authentication; keep it on a trusted network"
+        );
+    }
     let service = StreamableHttpService::new(
         move || Ok(UcMcpServer::new(Arc::clone(&factory_state))),
         LocalSessionManager::default().into(),
@@ -96,4 +119,24 @@ async fn shutdown_signal() {
         _ = terminate => {},
     }
     tracing::info!("[uc-mcp] shutdown signal received");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wildcard_bind_allows_any_host() {
+        assert!(allowed_hosts_for("0.0.0.0", 8790).is_empty());
+        assert!(allowed_hosts_for("::", 8790).is_empty());
+    }
+
+    #[test]
+    fn a_specific_bind_keeps_loopback_and_the_bound_host() {
+        let hosts = allowed_hosts_for("172.17.0.2", 8790);
+        assert!(hosts.contains(&"localhost".to_string()));
+        assert!(hosts.contains(&"127.0.0.1".to_string()));
+        assert!(hosts.contains(&"172.17.0.2".to_string()));
+        assert!(hosts.contains(&"172.17.0.2:8790".to_string()));
+    }
 }

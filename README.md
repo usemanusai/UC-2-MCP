@@ -8,7 +8,7 @@ Real Chrome, human-shaped input, patched fingerprints, and a challenge resolver 
 
 [![CI](https://github.com/usemanusai/UC-2-MCP/actions/workflows/ci.yml/badge.svg)](https://github.com/usemanusai/UC-2-MCP/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/usemanusai/UC-2-MCP?color=6b34db)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.99%2B-6b34db?logo=rust&logoColor=white)](Cargo.toml)
+[![Rust](https://img.shields.io/badge/rust-1.100.1%2B-6b34db?logo=rust&logoColor=white)](Cargo.toml)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%2B%20HTTP-6b34db)](crates/uc-mcp/src/transport.rs)
 
 [Quick start](#quick-start) · [Demos](#demos) · [What it does](#what-it-does) · [Tools](#tools) · [Solver extensions](#solver-extensions) · [Configuration](#configuration) · [Deploying into ARTEX](docs/artex-deployment.md)
@@ -17,13 +17,13 @@ Real Chrome, human-shaped input, patched fingerprints, and a challenge resolver 
 
 ---
 
-[ARTEX-RAVERSE](https://github.com/usemanusai/ARTEX-RAVERSE) is the loud one: the planner, the two graphs, the findings, the receipts. It is very good at deciding *what* to test, and it has no hands of its own. **uc-2-mcp is the hands.** It is a stdio MCP server that gives an ARTEX worker — or any MCP client — a real branded Chrome, a human's cursor and keyboard, a fingerprint that survives the first script on the page, and a challenge resolver that tells the truth about what happened.
+[ARTEX-RAVERSE](https://github.com/usemanusai/ARTEX-RAVERSE) is the loud one: the planner, the two graphs, the findings, the receipts. It is very good at deciding *what* to test, and it has no hands of its own. **uc-2-mcp is the hands.** It is a stdio or Streamable HTTP MCP server that gives an ARTEX worker — or any MCP client — a real branded Chrome, a human's cursor and keyboard, a fingerprint that survives the first script on the page, and a challenge resolver that tells the truth about what happened.
 
 - **Real Chrome, not a headless shell.** Launches branded Chrome with stealth flags and an isolated profile, headless or headful under `Xvfb`.
 - **Fingerprint patches.** Rewrites `navigator`, WebGL, canvas and audio surfaces before the page's own scripts run.
 - **Human-shaped input.** Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling, drawn from a 200-personality catalogue.
 - **Element resolution that survives redesigns.** Explicit selector, then a 9,936-selector heuristic corpus, then DOM tree search, then the REA extension's live selector map.
-- **Challenges with a paper trail.** In-browser solving, a local CPU OCR tier for text CAPTCHAs, six Chrome Web Store resolvers plus the REA capture suite, a Claude OCR bridge, then provider APIs — each path reports its own outcome, and the outcome is read back from the page rather than taken from the solver's word.
+- **Challenges with a paper trail.** In-browser solving, a local CPU OCR tier for text CAPTCHAs, six Chrome Web Store resolvers plus the REA capture suite, a Claude proxy bridge health probe, then provider APIs — each path reports its own outcome, and the outcome is read back from the page rather than taken from the solver's word.
 - **Egress control.** Proxy rotation, residential ASN validation, and a per-task recording proxy.
 - **Evidence.** PNG screenshots and a SQLite tool-call ledger, exportable as JSON or CSV.
 - **No reimplementation.** Every tool delegates to an existing [UC-2](https://github.com/usemanusai/UC-2) crate and adds only the MCP surface: typed JSON schemas, session lifetime, and telemetry.
@@ -39,6 +39,8 @@ git clone --recurse-submodules https://github.com/usemanusai/uc-2-mcp.git
 cd uc-2-mcp
 cargo build --release -p uc-mcp
 ./target/release/uc-mcp --transport stdio
+# or serve Streamable HTTP on 127.0.0.1:8790
+./target/release/uc-mcp --transport http --bind 127.0.0.1 --port 8790
 ```
 
 Point your MCP client at that command. Then:
@@ -54,7 +56,7 @@ Point your MCP client at that command. Then:
 {"name": "mcp_uc_interact_human", "arguments": {"action": "type", "selector": "#email", "text_content": "a@b.c"}}
 ```
 
-`--list-tools` prints the registered names and exits.
+`--list-tools` prints the registered names and exits, and `--version` prints the crate version. `--settings <path>` loads a UC-2 settings document (same as `UC_SETTINGS_PATH`); `--transport http` accepts `--bind` and `--port` (defaults `127.0.0.1` and `8790`). `mcp_uc_browser_launch` defaults to `headless_mode: true`; pass `false` for a headful browser under `Xvfb` on Linux.
 
 ## Demos
 
@@ -76,16 +78,7 @@ A WAF managed challenge has no widget to click, so it clears on the browser's ow
 | :---: | :---: |
 | ![hCaptcha checkbox cleared](docs/assets/hcaptcha.gif) | ![Text CAPTCHA read by the local OCR tier](docs/assets/text-captcha.gif) |
 
-The text CAPTCHA never leaves the machine: the local OCR tier captures the image, runs an eleven-judge panel over it, confirms the reading with a second panel of different renderings, types the answer and submits.
-
-`mcp_uc_interact_human` on `/recaptcha`: the checkbox is clicked along a Bézier
-cursor path and the lab's reCAPTCHA v2 widget issues its token.
-
-![reCAPTCHA v2 solved](docs/assets/recaptcha.gif)
-
-The same click on `/hcaptcha`, with the solver extensions loaded in the profile:
-
-![hCaptcha solved](docs/assets/hcaptcha.gif)
+The text CAPTCHA never leaves the machine: the local OCR tier captures the image, runs an eleven-judge panel over it, confirms the reading with a second panel of different renderings, types the answer and submits. The hCaptcha checkbox is the same click with the solver extensions loaded in the profile.
 
 The lab, with the target pages these clips run against:
 
@@ -99,7 +92,7 @@ The lab, with the target pages these clips run against:
 | **Fingerprint patches** | Rewrites `navigator`, WebGL, canvas and audio surfaces before the page's own scripts run. |
 | **Human-shaped input** | Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling, drawn from a 200-personality catalogue. |
 | **Element resolution that survives redesigns** | Explicit selector, then a 9,936-selector heuristic corpus, then DOM tree search, then the REA extension's live selector map. |
-| **Challenge handling with a paper trail** | In-browser solving, a local CPU OCR tier for text CAPTCHAs, six Chrome Web Store resolvers plus the REA capture suite, a Claude OCR bridge, then provider APIs — each path reports its own outcome. |
+| **Challenge handling with a paper trail** | In-browser solving, a local CPU OCR tier for text CAPTCHAs, six Chrome Web Store resolvers plus the REA capture suite, a Claude proxy bridge health probe, then provider APIs — each path reports its own outcome. |
 | **Egress control** | Proxy rotation, residential ASN validation, and a per-task recording proxy. |
 | **Evidence** | PNG screenshots and a SQLite tool-call ledger, exportable as JSON or CSV. |
 
@@ -112,14 +105,14 @@ The lab, with the target pages these clips run against:
 | `mcp_uc_locate_element` | Four-tier resolution: explicit selector, 9,936-selector corpus, DOM tree search, REA live selector map. |
 | `mcp_uc_extract_accessibility_tree` | Returns the page's accessibility node graph. |
 | `mcp_uc_interact_human` | Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling. |
-| `mcp_uc_resolve_challenge` | In-browser solving, the local CPU OCR tier, the solver extensions, the Claude OCR bridge, then provider APIs. |
-| `mcp_uc_configure_proxy` | Loads and rotates proxies, validates residential ASN quality, reports the egress binding. |
+| `mcp_uc_resolve_challenge` | In-browser solving, the local CPU OCR tier, the solver extensions, the Claude proxy bridge health probe, then provider APIs. |
+| `mcp_uc_configure_proxy` | Loads and rotates proxies, validates residential ASN quality, reports the egress binding. Rejects credentialed entries; chain through `scripts/residential-egress-proxy.js --allow-no-auth --upstream`. |
 | `mcp_uc_seed_session` | Writes Chrome `Preferences`, downloads and installs solver packages, prepares an isolated profile. |
 | `mcp_uc_list_solvers` | Lists the solver extensions with their capabilities, host scopes, and required credentials. Merges the external registry over the built-in catalogue once per process and reports whether that succeeded. |
 | `mcp_uc_capture_page_evidence` | Asks the REA extension for the login form's six-strategy selectors and the passive anti-bot verdict, as one evidence record. `include_snapshot` adds the page's `innerHTML`/`outerHTML`, visible text, every form, storage key names, resource hosts, and a post-login verdict. |
 | `mcp_uc_export_telemetry` | Exports tool-call records and solver statistics as JSON or CSV. |
 | `mcp_uc_navigate` | Navigates and waits for `readyState === "complete"`. |
-| `mcp_uc_screenshot` | Captures a PNG inline or to disk for evidence binding. |
+| `mcp_uc_screenshot` | Captures a PNG inline or to disk for evidence binding; `full_page` captures the full scrollable page. |
 | `mcp_uc_browser_close` | Terminates one session or all of them. |
 | `mcp_uc_list_sessions` | Lists live sessions, ports, profiles, and call counts. |
 
@@ -170,8 +163,10 @@ record loads it in place instead. Either way its `chrome.storage.local`
 document carries the target host and path (`ucTargetHost`, `ucTargetPath`) so
 the capture run is scoped to the page under validation.
 
-Credentials come from the environment (`UC_AI_PROVIDER`, `UC_AI_API_KEY`, ...)
+Solver credentials come from the environment (`UC_AI_PROVIDER`, `UC_AI_API_KEY`, ...)
 or from the `solver_secrets` argument, which overrides the environment per call.
+Provider API keys are separate: pass `api_key` to `mcp_uc_resolve_challenge` or
+set `UC_CAPTCHA_API_KEY`.
 
 **Loading extensions on modern Chrome.** Branded Chrome 137 and later ignore
 `--load-extension`, and the `--disable-features=DisableLoadExtensionCommandLineSwitch`
@@ -205,11 +200,12 @@ Without them the tier returns no reading and the switchboard moves on, so the
 integration is inert rather than broken.
 
 The tier does not trust a single read. Eleven judges — raw, greyscale, 2x,
-binarised, inverted, sharpened, ink-band cropped, rotated both ways and the
-detector — vote with their own confidence, and the leading text must hold 85% of
-that confidence with at least two judges behind it. A second panel of different
-renderings (adaptive threshold, blurred rescale, 3x, inverted frame, wider
-rotations) must then reach the same string before anything is typed. Votes are
+greyscale 2x, binarised, binarised inverted, sharpened, ink-band cropped, rotated
+both ways and the detector — vote with their own confidence, and the leading
+text must hold 85% of that confidence with at least two judges behind it. A
+second panel of different renderings (greyscale 3x, adaptive threshold, blurred
+rescale, inverted frame, wider rotations, greyscale ink-band crop and the
+detector) must then reach the same string before anything is typed. Votes are
 folded with case ignored, so judges that agree on the characters and differ only
 about a letter's case count as one answer.
 
@@ -277,24 +273,45 @@ flowchart LR
 
 ## Configuration
 
-Every knob is an environment variable, because ARTEX passes configuration through
-the `env` block of its `mcp_servers` row.
+Every knob is an environment variable (or the `--settings` flag), because ARTEX
+passes configuration through the `env` block of its `mcp_servers` row.
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
-| `UC_SETTINGS_PATH` | unset | UC-2 settings document. |
-| `ARTEX_EGRESS_PROXY_URL` | `http://artex-egress-proxy:8788` | Recording proxy every launch egresses through. |
+| `UC_SETTINGS_PATH` | unset | UC-2 settings document. Applies the OpenRouter key (`OPENROUTER_API_KEY`) and Claude proxy URL/model (`ANTHROPIC_BASE_URL`, `CLAUDE_PROXY_MODEL`) when the matching environment variables are unset, and loads the proxy list when proxies are enabled in the settings. `--settings` overrides the path. |
+| `UC_DATA_DIR` | platform data dir | Base directory for the telemetry database and profiles. |
+| `ARTEX_EGRESS_PROXY_URL` | unset | Explicit egress proxy. When unset, `HTTPS_PROXY`/`HTTP_PROXY` are used, then `http://artex-egress-proxy:8788`. |
+| `HTTPS_PROXY`, `HTTP_PROXY` | unset | Task-scoped proxy exported by ARTEX; `HTTPS_PROXY` wins over `HTTP_PROXY`. |
 | `UC_MCP_TELEMETRY_DB` | `<data dir>/uc-mcp-telemetry.sqlite` | Tool-call ledger. |
 | `UC_MCP_PROFILE_ROOT` | `<data dir>/uc-mcp-profiles` | Isolated Chrome profiles. |
 | `UC_MCP_CHROME_BINARY` | discovered | Chrome executable. |
 | `UC_MCP_MAX_SESSIONS` | `8` | Concurrent browser ceiling. |
 | `UC_MCP_TOOL_TIMEOUT_SECS` | `300` | Per-call deadline. |
 | `UC_OCR_ENABLED` | `true` | Local CPU OCR tier for text CAPTCHAs. |
-| `UC_OCR_COMMAND` | `python -m ai_captcha.ocr_cli --stdin --json` | OCR child command. |
+| `UC_OCR_COMMAND` | `python -m ai_captcha.ocr_cli --stdin --json` | One-shot OCR child command. |
+| `UC_OCR_DAEMON_COMMAND` | `python -m ai_captcha.ocr_daemon --stdio` | Persistent OCR child command. |
+| `UC_OCR_PERSISTENT` | on | `0` runs one OCR process per image. |
 | `UC_OCR_MIN_CONFIDENCE` | `0.62` | Reading below this is discarded. |
+| `UC_OCR_EARLY_EXIT_SCORE` | `0.90` | Ladder early-exit score passed to the child. |
 | `UC_OCR_MODE` | `line` | `line` for single-line text, `detect` for layout. |
+| `UC_OCR_CONSENSUS` | off | `1` requires two variants to agree. |
+| `UC_OCR_PANEL` | on | `0` disables the judge panel. |
+| `UC_OCR_VOTE_SHARE` | `0.85` | Confidence share the leading text must exceed. |
+| `UC_OCR_VERIFY` | on | `0` skips the confirming cross-check panel. |
+| `UC_OCR_VERIFY_SHARE` | `0.85` | Confidence share the confirming panel must exceed. |
 | `UC_CAPTCHA_SERVICE` | `capsolver` | Default challenge provider. |
 | `UC_CAPTCHA_API_KEY` | unset | Provider API key. |
+| `UC_SOLVER_REGISTRY` | published registry URL | Solver index URL or path. |
+| `UC_SOLVER_REGISTRY_OFFLINE` | unset | `1` skips the registry network fetch. |
+| `UC_REA_EXTENSION_DIR` | `%USERPROFILE%\.mcp\rea-chrome-extension` | Unpacked REA capture extension directory. |
+| `UC_AI_PROVIDER` | unset | BYOK solver provider. |
+| `UC_AI_API_KEY` | unset | BYOK solver key (or `<PROVIDER>_API_KEY`). |
+| `UC_AI_MODEL` | unset | BYOK solver model. |
+| `UC_AI_BASE_URL` | unset | BYOK solver endpoint. |
+| `OPENROUTER_API_KEY` | unset | OpenRouter key for the Claude proxy bridge; also read from `UC_SETTINGS_PATH`. |
+| `ANTHROPIC_BASE_URL` | `http://localhost:8080` | Claude proxy bridge base URL. |
+| `ANTHROPIC_AUTH_TOKEN` | `test` | Claude proxy bridge bearer token. |
+| `CLAUDE_PROXY_MODEL` | `gemini-3-flash` | Claude proxy bridge model. |
 | `RUST_LOG` | `info` | Log filter; logs go to stderr so STDIO stays clean. |
 
 ## Limitations
@@ -314,8 +331,10 @@ the `env` block of its `mcp_servers` row.
   *and* `onnxruntime` installed it reports no reading and the switchboard falls
   through to the next path.
 - **Provider solving needs a key.** The `provider` path is inert without
-  `UC_CAPTCHA_API_KEY`, and ARTEX's runner profile rejects credential-shaped
-  environment names, so keys come through `solver_secrets` per call.
+  `UC_CAPTCHA_API_KEY` or the `api_key` argument to `mcp_uc_resolve_challenge`.
+  ARTEX's runner profile rejects credential-shaped environment names, so pass
+  `api_key` per call (or bake the key into an image layer). BYOK solver
+  credentials use `solver_secrets` the same way.
 
 ## Deploying into ARTEX
 
@@ -397,9 +416,10 @@ The values must be the **qualified** names. ARTEX matches these lists with
 ## Development
 
 ```bash
-cargo test -p uc-mcp                                 # 67 unit tests
-node scripts/mcp-smoke.js target/debug/uc-mcp        # 89 MCP conformance checks
-node scripts/mcp-browser-e2e.js target/debug/uc-mcp  # 33 real-browser checks
+cargo test -p uc-mcp                                 # 79 unit tests
+node scripts/mcp-smoke.js target/debug/uc-mcp        # 96 MCP conformance checks
+node scripts/mcp-http-e2e.js target/debug/uc-mcp     # 11 HTTP transport and CLI checks
+node scripts/mcp-browser-e2e.js target/debug/uc-mcp  # 35 real-browser checks
 node scripts/mcp-solver-e2e.js target/debug/uc-mcp   # 29 solver-extension checks
 ```
 
@@ -407,11 +427,15 @@ node scripts/mcp-solver-e2e.js target/debug/uc-mcp   # 29 solver-extension check
 asserts the `tools/list` schemas against the documented contract, executes real
 tools, and checks that caller mistakes surface as `-32602 invalid_params`.
 
+`scripts/mcp-http-e2e.js` checks `--list-tools` and `--version`, starts the
+server with `--transport http`, and drives `initialize`, `tools/list`, and a
+tool call over Streamable HTTP.
+
 `scripts/mcp-browser-e2e.js` serves a local login page and drives a real headless
 Chrome through the tools: launch, stealth (asserting `navigator.webdriver` is
-`false`), all four locator tiers, typing with human WPM timing, a Bézier click,
-a scroll, the accessibility tree, a PNG screenshot, and teardown. It needs a
-Chrome installation and takes about thirty seconds.
+`false`), the first three locator tiers, typing with human WPM timing, a Bézier
+click, a scroll, the accessibility tree, a full-page PNG screenshot, and
+teardown. It needs a Chrome installation and takes about thirty seconds.
 
 `scripts/mcp-solver-e2e.js` downloads the Raptor Turnstile and Captcha Helper
 packages from the Chrome Web Store, seeds a profile with them, launches Chrome,
@@ -429,8 +453,10 @@ request.
 crates/uc-mcp/src/
 ├── main.rs        CLI, logging, transport selection
 ├── lib.rs         public surface and the tool-name registry
-├── config.rs      environment configuration
+├── config.rs      environment configuration and settings document
+├── display.rs     Xvfb display lifecycle for headful launches
 ├── error.rs       error taxonomy and JSON-RPC mapping
+├── redact.rs      URL and credential redaction for tool output
 ├── session.rs     browser session registry
 ├── state.rs       shared server state
 ├── telemetry.rs   SQLite tool-call ledger and export

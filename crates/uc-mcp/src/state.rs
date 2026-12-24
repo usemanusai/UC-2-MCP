@@ -6,6 +6,8 @@
 
 use std::sync::Arc;
 
+use tokio::sync::RwLock;
+
 use crate::config::ServerConfig;
 use crate::error::ToolResult;
 use crate::session::SessionRegistry;
@@ -19,6 +21,8 @@ pub struct ServerState {
     pub sessions: SessionRegistry,
     /// SQLite telemetry store.
     pub telemetry: TelemetryStore,
+    /// Runtime egress override set by `mcp_uc_configure_proxy`.
+    egress_override: RwLock<Option<String>>,
 }
 
 impl ServerState {
@@ -30,14 +34,29 @@ impl ServerState {
             config,
             sessions,
             telemetry,
+            egress_override: RwLock::new(None),
         }))
     }
 
-    /// Kill every browser and flush telemetry.
+    /// Replace the runtime egress proxy override.
+    pub async fn set_egress_override(&self, value: Option<String>) {
+        *self.egress_override.write().await = value;
+    }
+
+    /// The configured egress proxy, with the runtime override taking priority.
+    pub async fn egress_proxy(&self) -> Option<String> {
+        if let Some(value) = self.egress_override.read().await.clone() {
+            return Some(value);
+        }
+        self.config.egress_proxy.clone()
+    }
+
+    /// Kill every browser, stop the virtual display, and flush telemetry.
     pub async fn shutdown(&self) {
         let killed = self.sessions.shutdown_all().await;
         if killed > 0 {
             tracing::info!("[uc-mcp] terminated {killed} browser session(s)");
         }
+        crate::display::shutdown_display();
     }
 }

@@ -75,6 +75,14 @@ pub async fn seed_session(state: &ServerState, args: SeedSessionArgs) -> ToolRes
             "profile_path must not be empty".to_string(),
         ));
     }
+    if args.profile_directory.contains('/')
+        || args.profile_directory.contains('\\')
+        || args.profile_directory.contains("..")
+    {
+        return Err(UcMcpError::InvalidArgument(
+            "profile_directory must be a single directory name".to_string(),
+        ));
+    }
 
     let profile_dir = PathBuf::from(&args.profile_path);
     ensure_dir(&profile_dir)?;
@@ -91,6 +99,12 @@ pub async fn seed_session(state: &ServerState, args: SeedSessionArgs) -> ToolRes
         if let Some(root) = &args.project_root {
             extension_dirs = discover_extension_dirs(root);
         }
+    }
+
+    // Merge the external registry before resolving slugs so a registry-only
+    // solver is reported as known rather than unknown.
+    if !uc_env::registry::is_installed() {
+        let _ = uc_env::registry::install_configured_async().await;
     }
 
     let mut unknown_solvers: Vec<String> = Vec::new();

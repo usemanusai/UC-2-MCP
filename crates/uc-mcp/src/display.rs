@@ -99,6 +99,16 @@ pub fn ensure_display() -> Result<Display, String> {
     ))
 }
 
+/// Stop the Xvfb child started by this process, if any.
+pub fn shutdown_display() {
+    if let Ok(mut guard) = XVFB.lock() {
+        if let Some(mut child) = guard.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 /// Lowest display number whose socket is not already present.
 fn free_display_number() -> Result<u32, String> {
     for number in FIRST_DISPLAY..FIRST_DISPLAY + 16 {

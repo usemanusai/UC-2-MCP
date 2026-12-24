@@ -1,7 +1,7 @@
 //! UC-2 MCP server.
 //!
 //! Exposes the UC-2 stealth browser engine — the Chrome process kernel, the
-//! three-tier element locator, the human biomechanical interaction models, and
+//! four-tier element locator, the human biomechanical interaction models, and
 //! the challenge resolution switchboard — as Model Context Protocol tools for
 //! ARTEX-RAVERSE worker agents.
 //!
@@ -11,6 +11,7 @@
 pub mod config;
 pub mod display;
 pub mod error;
+pub mod redact;
 pub mod server;
 pub mod session;
 pub mod state;

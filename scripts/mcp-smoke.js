@@ -163,6 +163,12 @@ function check(name, condition, detail) {
       launchSchema.properties.egress_proxy.default === "http://artex-egress-proxy:8788",
     JSON.stringify(launchSchema.properties.egress_proxy)
   );
+  check(
+    "launch schema defaults headless_mode to true",
+    launchSchema.properties.headless_mode &&
+      launchSchema.properties.headless_mode.default === true,
+    JSON.stringify(launchSchema.properties.headless_mode)
+  );
 
   const locateSchema = tools.find((tool) => tool.name === "mcp_uc_locate_element").inputSchema;
   check(
@@ -293,6 +299,58 @@ function check(name, condition, detail) {
     "list_sessions reports the telemetry database",
     typeof sessionPayload.config.telemetry_db === "string"
   );
+
+  const proxyRejected = await send("tools/call", {
+    name: "mcp_uc_configure_proxy",
+    arguments: { proxies: ["http://user:pass@proxy.example:8080"] },
+  });
+  check("configure_proxy succeeds", proxyRejected.result && !proxyRejected.result.isError);
+  const proxyRejectedPayload = JSON.parse(textOf(proxyRejected.result));
+  check(
+    "configure_proxy rejects credentialed proxies",
+    proxyRejectedPayload.rejected.length === 1 && proxyRejectedPayload.accepted === 0,
+    JSON.stringify(proxyRejectedPayload)
+  );
+  check(
+    "configure_proxy redacts credentials",
+    !textOf(proxyRejected.result).includes("user:pass"),
+    textOf(proxyRejected.result)
+  );
+
+  const proxyAccepted = await send("tools/call", {
+    name: "mcp_uc_configure_proxy",
+    arguments: {
+      proxies: ["http://127.0.0.1:8888"],
+      mode: "static",
+      egress_proxy: "http://127.0.0.1:8899",
+    },
+  });
+  const proxyAcceptedPayload = JSON.parse(textOf(proxyAccepted.result));
+  check(
+    "configure_proxy accepts an unauthenticated proxy",
+    proxyAcceptedPayload.accepted === 1 &&
+      proxyAcceptedPayload.proxies.includes("http://127.0.0.1:8888"),
+    JSON.stringify(proxyAcceptedPayload)
+  );
+  check(
+    "configure_proxy reports the egress override",
+    proxyAcceptedPayload.egress_proxy === "http://127.0.0.1:8899",
+    String(proxyAcceptedPayload.egress_proxy)
+  );
+  const sessionsAfterProxy = await send("tools/call", {
+    name: "mcp_uc_list_sessions",
+    arguments: { include_config: true },
+  });
+  const afterProxyPayload = JSON.parse(textOf(sessionsAfterProxy.result));
+  check(
+    "list_sessions reports the configured egress",
+    afterProxyPayload.config.egress_proxy === "http://127.0.0.1:8899",
+    String(afterProxyPayload.config.egress_proxy)
+  );
+  await send("tools/call", {
+    name: "mcp_uc_configure_proxy",
+    arguments: { egress_proxy: "" },
+  });
 
   // A real filesystem mutation through a real UC-2 crate.
   const profileDir = path.join(process.env.TEMP || "/tmp", `uc-mcp-smoke-${Date.now()}`);

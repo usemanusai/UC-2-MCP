@@ -70,7 +70,7 @@ impl BrowserSession {
             pid: self.pid(),
             profile_dir: self.profile_dir.display().to_string(),
             profile_directory: self.profile_directory.clone(),
-            egress_proxy: self.egress_proxy.clone(),
+            egress_proxy: self.egress_proxy.as_deref().map(crate::redact::redact_url),
             stealth_installed: self.stealth_installed,
             persona: self.persona.temperament.clone(),
             launched_at: self.launched_at.to_rfc3339(),

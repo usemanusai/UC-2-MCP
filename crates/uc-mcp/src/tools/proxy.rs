@@ -82,46 +82,85 @@ pub async fn configure_proxy(state: &ServerState, args: ConfigureProxyArgs) -> T
     let rotator = ProxyRotator::global();
 
     let mut rejected: Vec<Value> = Vec::new();
+    let mut usable: Vec<String> = Vec::new();
     for raw in &args.proxies {
-        if validate_proxy(raw).is_none() && !raw.trim().is_empty() {
-            rejected.push(json!({"entry": raw, "reason": "malformed proxy entry"}));
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
         }
+        if validate_proxy(trimmed).is_none() {
+            rejected.push(json!({
+                "entry": crate::redact::redact_url(trimmed),
+                "reason": "malformed proxy entry",
+            }));
+            continue;
+        }
+        if crate::redact::has_credentials(trimmed) {
+            rejected.push(json!({
+                "entry": crate::redact::redact_url(trimmed),
+                "reason": "Chrome rejects credentials in --proxy-server; chain through scripts/residential-egress-proxy.js --allow-no-auth --upstream",
+            }));
+            continue;
+        }
+        usable.push(trimmed.to_string());
     }
 
     let accepted = if args.proxies.is_empty() {
         rotator.count()
     } else {
-        rotator.load(&args.proxies, mode)
+        rotator.load(&usable, mode)
     };
 
     let mut quality: Vec<Value> = Vec::new();
-    if args.validate_asn && !args.proxies.is_empty() {
-        quality = assess_proxies(args.proxies.clone(), args.asn_database.clone()).await?;
+    let valid_for_asn: Vec<String> = args
+        .proxies
+        .iter()
+        .map(|raw| raw.trim().to_string())
+        .filter(|raw| !raw.is_empty() && validate_proxy(raw).is_some())
+        .collect();
+    if args.validate_asn && !valid_for_asn.is_empty() {
+        quality = assess_proxies(valid_for_asn, args.asn_database.clone()).await?;
+        for entry in &mut quality {
+            crate::redact::redact_value(entry);
+        }
     }
 
-    let session_binding = match state.sessions.resolve(args.session_id.as_deref()).await {
+    if let Some(requested) = args.egress_proxy.as_deref() {
+        let trimmed = requested.trim();
+        if trimmed.is_empty() {
+            state.set_egress_override(None).await;
+        } else {
+            crate::redact::validate_browser_proxy(trimmed).map_err(UcMcpError::InvalidArgument)?;
+            state.set_egress_override(Some(trimmed.to_string())).await;
+        }
+    }
+
+    let (session_binding, session_egress) = match state
+        .sessions
+        .resolve(args.session_id.as_deref())
+        .await
+    {
         Ok(handle) => {
             let session = handle.lock().await;
-            Some(json!({
-                "session_id": session.id,
-                "egress_proxy": session.egress_proxy,
-                "debug_port": session.port(),
-            }))
+            (
+                Some(json!({
+                    "session_id": session.id,
+                    "egress_proxy": session.egress_proxy.as_deref().map(crate::redact::redact_url),
+                    "debug_port": session.port(),
+                })),
+                session.egress_proxy.clone(),
+            )
         }
-        Err(_) => None,
+        Err(_) => (None, None),
     };
 
-    let desired_egress = args
-        .egress_proxy
-        .clone()
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| state.config.egress_proxy.clone())
+    let desired_egress = state
+        .egress_proxy()
+        .await
         .unwrap_or_else(|| state.config.egress_proxy_or_default());
 
-    let requires_relaunch = session_binding
-        .as_ref()
-        .and_then(|binding| binding.get("egress_proxy"))
-        .and_then(Value::as_str)
+    let requires_relaunch = session_egress
+        .as_deref()
         .map(|current| current != desired_egress)
         .unwrap_or(false);
 
@@ -130,8 +169,8 @@ pub async fn configure_proxy(state: &ServerState, args: ConfigureProxyArgs) -> T
         "accepted": accepted,
         "rejected": rejected,
         "loaded": rotator.is_loaded(),
-        "proxies": rotator.proxies(),
-        "egress_proxy": desired_egress,
+        "proxies": rotator.proxies().iter().map(|proxy| crate::redact::redact_url(proxy)).collect::<Vec<_>>(),
+        "egress_proxy": crate::redact::redact_url(&desired_egress),
         "session_binding": session_binding,
         "requires_relaunch": requires_relaunch,
         "asn_quality": quality,

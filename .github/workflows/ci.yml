@@ -7,6 +7,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -14,6 +17,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # Full 40-character SHA: actions/checkout fetches by ref, and a short SHA is
+  # not a fetchable ref.
+  ARTEX_RAVERSE_REF: 56eac7135be7afc900ffcc8db23a4220f2092b27
 
 jobs:
   check:
@@ -60,6 +66,9 @@ jobs:
       - name: Handshake, schemas, and tool calls over STDIO
         run: node scripts/mcp-smoke.js target/debug/uc-mcp
 
+      - name: HTTP transport and CLI flags
+        run: node scripts/mcp-http-e2e.js target/debug/uc-mcp
+
   browser:
     name: Browser end-to-end
     runs-on: ubuntu-latest
@@ -105,3 +114,25 @@ jobs:
 
       - name: Download the solver packages, configure them, and drive the extension path
         run: node scripts/mcp-solver-e2e.js target/debug/uc-mcp
+
+  docker:
+    name: Container image build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Check out the pinned ARTEX-RAVERSE base
+        uses: actions/checkout@v4
+        with:
+          repository: usemanusai/ARTEX-RAVERSE
+          ref: ${{ env.ARTEX_RAVERSE_REF }}
+          path: .artex-base
+
+      - name: Build the ARTEX MCP runtime base
+        run: docker build -f .artex-base/Dockerfile.mcp-rea --target runtime -t artex-mcp-runtime:local .artex-base
+
+      - name: Build the uc-mcp image with the OCR tier
+        run: docker build --build-arg ARTEX_MCP_RUNTIME=artex-mcp-runtime:local --build-arg UC_OCR_DEPS=1 -t uc-mcp:ci .

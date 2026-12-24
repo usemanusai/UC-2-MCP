@@ -58,7 +58,8 @@ pub async fn finish_call(
     let session = session_id.unwrap_or("-").to_string();
 
     match outcome {
-        Ok(value) => {
+        Ok(mut value) => {
+            crate::redact::redact_value(&mut value);
             let record = ToolCallRecord::new(&session, tool, true, duration_ms, value.clone());
             if let Err(error) = state.telemetry.record(&record).await {
                 tracing::warn!("[uc-mcp] telemetry write failed for {tool}: {error}");
@@ -72,10 +73,11 @@ pub async fn finish_call(
             Ok(json_result(value))
         }
         Err(error) => {
-            let detail = serde_json::json!({
+            let mut detail = serde_json::json!({
                 "error": error.to_string(),
                 "caller_error": error.is_caller_error(),
             });
+            crate::redact::redact_value(&mut detail);
             let record = ToolCallRecord::new(&session, tool, false, duration_ms, detail);
             if let Err(write_error) = state.telemetry.record(&record).await {
                 tracing::warn!("[uc-mcp] telemetry write failed for {tool}: {write_error}");

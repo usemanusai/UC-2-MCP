@@ -148,7 +148,9 @@ impl TelemetryStore {
 
     /// Append one record.
     pub async fn record(&self, record: &ToolCallRecord) -> ToolResult<()> {
-        let detail = serde_json::to_string(&record.detail)?;
+        let mut detail_value = record.detail.clone();
+        crate::redact::redact_value(&mut detail_value);
+        let detail = serde_json::to_string(&detail_value)?;
         let params = [
             SqlParam::Text(record.session_id.clone()),
             SqlParam::Text(record.tool.clone()),

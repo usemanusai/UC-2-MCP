@@ -1,7 +1,8 @@
 # Notes on the design document
 
-The specification in `uc2-mcp-server-dev-instructions.md` is a design target, not
-a description of the current repositories. Four points needed a decision:
+The specification this was built against (an internal design document not
+checked into this repository) is a design target, not a description of the
+current repositories. Four points needed a decision:
 
 1. **`uc-solver` does not exist.** Challenge solving lives in `uc-captcha`
    (provider clients, dispatcher, Claude proxy bridge) and
