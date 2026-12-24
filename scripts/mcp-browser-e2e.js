@@ -34,6 +34,7 @@ const PAGE = `<!doctype html>
   </form>
   <p id="result"></p>
   <a id="help" href="/help">Need help?</a>
+  <div style="height: 2400px">tall page for full-page capture</div>
 </body>
 </html>`;
 
@@ -250,6 +251,19 @@ async function call(tool, args) {
   check(
     "screenshot starts with the PNG magic bytes",
     fs.readFileSync(screenshotPath).subarray(0, 4).toString("hex") === "89504e47"
+  );
+
+  const fullPath = path.join(profileRoot, "full.png");
+  const full = await call("mcp_uc_screenshot", {
+    session_id: sessionId,
+    output_path: fullPath,
+    full_page: true,
+  });
+  check("full-page screenshot reports full_page", full.full_page === true);
+  check(
+    "full-page screenshot is larger than the viewport",
+    full.bytes > shot.bytes,
+    `${full.bytes} vs ${shot.bytes}`
   );
 
   const sessions = await call("mcp_uc_list_sessions", {});

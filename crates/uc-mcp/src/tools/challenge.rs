@@ -6,7 +6,7 @@
 //!    widget, and verifies the interstitial cleared.
 //! 2. **Local OCR** — `uc-captcha`'s CPU tier reads a text CAPTCHA image over a
 //!    stdin/stdout command contract. No API call, no credits.
-//! 3. **Solver extension** — one of the seven Chrome Web Store resolvers in the
+//! 3. **Solver extension** — one of the seven catalogue resolvers (six Chrome Web Store packages plus the REA capture suite) in the
 //!    UC-2 catalogue, activated through the `Extensions` CDP domain.
 //! 4. **Claude proxy bridge** — the local OCR bridge, health-checked before use.
 //! 5. **Provider APIs** — CapSolver, 2Captcha, or AntiCaptcha through the
@@ -181,7 +181,7 @@ pub struct ResolveChallengeArgs {
     /// Seconds an activated extension gets to clear the challenge.
     #[serde(default = "default_extension_timeout")]
     pub extension_timeout_secs: u64,
-    /// Provider override: `capsolver`, `twocaptcha`, `anticaptcha`, or `local`.
+    /// Provider override: `capsolver`, `2captcha`, `anticaptcha`, or `local`.
     #[serde(default)]
     pub provider: Option<String>,
     /// Provider API key; falls back to `UC_CAPTCHA_API_KEY`.
@@ -665,11 +665,6 @@ async fn resolve_via_ocr(session: &mut uc_browser::CdpSession) -> Value {
         .get("image")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let input_selector = probe
-        .get("input")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-
     let Some(image_selector) = image_selector else {
         return json!({
             "path": "ocr",
@@ -730,46 +725,11 @@ async fn resolve_via_ocr(session: &mut uc_browser::CdpSession) -> Value {
         "verified": false,
     });
 
-    if let Some(input_selector) = input_selector {
-        match uc_browser::page::type_text(session, &input_selector, &reading.text).await {
-            Ok(true) => {
-                step["typed"] = json!(true);
-                step["input_selector"] = json!(input_selector);
-                // Click the form's submit button when it has one. Implicit
-                // submission on Enter is unreliable: a form with more than one
-                // field, or whose button is the only submitter, swallows it.
-                // Fall back to Enter for a form with no button.
-                match submit_selector(session).await {
-                    Some(selector) => match element_center(session, &selector).await {
-                        Some((x, y)) => {
-                            let clicked = session.click_at(x, y).await.is_ok();
-                            step["submitted"] = json!(clicked);
-                            step["submit"] = json!({ "method": "click", "selector": selector });
-                        }
-                        None => {
-                            step["submitted"] = json!(false);
-                            step["submit"] = json!({ "method": "click", "error": "the submit button has no box" });
-                        }
-                    },
-                    None => {
-                        let pressed =
-                            uc_browser::page::press_key(session, uc_browser::page::KEY_ENTER, 0)
-                                .await
-                                .is_ok();
-                        step["submitted"] = json!(pressed);
-                        step["submit"] = json!({ "method": "enter" });
-                    }
-                }
-            }
-            Ok(false) => {
-                step["error"] = json!("the CAPTCHA input could not be focused");
-            }
-            Err(error) => {
-                step["error"] = json!(format!("could not type the answer: {error}"));
-            }
+    let outcome = type_and_submit(session, &reading.text).await;
+    for key in ["typed", "input_selector", "submitted", "submit", "error"] {
+        if let Some(value) = outcome.get(key) {
+            step[key] = value.clone();
         }
-    } else {
-        step["error"] = json!("no text input on the page looks like the CAPTCHA answer field");
     }
 
     step
@@ -814,6 +774,153 @@ async fn element_center(
     let x = value.get("x").and_then(Value::as_f64)?;
     let y = value.get("y").and_then(Value::as_f64)?;
     Some((x, y))
+}
+
+/// Type a text answer into the CAPTCHA field and submit the form.
+async fn type_and_submit(session: &mut uc_browser::CdpSession, text: &str) -> Value {
+    let probe = session
+        .evaluate(TEXT_CAPTCHA_PROBE, false)
+        .await
+        .unwrap_or(Value::Null);
+    let input_selector = probe
+        .get("input")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let mut step = json!({ "typed": false, "verified": false });
+    if let Some(input_selector) = input_selector {
+        match uc_browser::page::type_text(session, &input_selector, text).await {
+            Ok(true) => {
+                step["typed"] = json!(true);
+                step["input_selector"] = json!(input_selector);
+                // Click the form's submit button when it has one. Implicit
+                // submission on Enter is unreliable: a form with more than one
+                // field, or whose button is the only submitter, swallows it.
+                // Fall back to Enter for a form with no button.
+                match submit_selector(session).await {
+                    Some(selector) => match element_center(session, &selector).await {
+                        Some((x, y)) => {
+                            let clicked = session.click_at(x, y).await.is_ok();
+                            step["submitted"] = json!(clicked);
+                            step["submit"] = json!({ "method": "click", "selector": selector });
+                        }
+                        None => {
+                            step["submitted"] = json!(false);
+                            step["submit"] = json!({ "method": "click", "error": "the submit button has no box" });
+                        }
+                    },
+                    None => {
+                        let pressed =
+                            uc_browser::page::press_key(session, uc_browser::page::KEY_ENTER, 0)
+                                .await
+                                .is_ok();
+                        step["submitted"] = json!(pressed);
+                        step["submit"] = json!({ "method": "enter" });
+                    }
+                }
+            }
+            Ok(false) => {
+                step["error"] = json!("the CAPTCHA input could not be focused");
+            }
+            Err(error) => {
+                step["error"] = json!(format!("could not type the answer: {error}"));
+            }
+        }
+    } else {
+        step["error"] = json!("no text input on the page looks like the CAPTCHA answer field");
+    }
+    step
+}
+
+/// Pull the token out of a provider solution object.
+fn solution_token(solution: &Value) -> Option<String> {
+    const KEYS: [&str; 8] = [
+        "gRecaptchaResponse",
+        "g-recaptcha-response",
+        "hcaptchaResponse",
+        "h-captcha-response",
+        "cf-turnstile-response",
+        "token",
+        "response",
+        "value",
+    ];
+    for key in KEYS {
+        if let Some(token) = solution.get(key).and_then(Value::as_str) {
+            let token = token.trim();
+            if !token.is_empty() {
+                return Some(token.to_string());
+            }
+        }
+    }
+    solution
+        .as_str()
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .map(str::to_string)
+}
+
+/// Write a provider token into the page's response fields.
+async fn inject_solution_token(
+    session: &mut uc_browser::CdpSession,
+    kind: CaptchaKind,
+    token: &str,
+) -> Value {
+    let token_json = serde_json::to_string(token).unwrap_or_else(|_| "\"\"".to_string());
+    let kind_json = serde_json::to_string(kind.as_str()).unwrap_or_else(|_| "\"\"".to_string());
+    let script = format!(
+        r#"(() => {{
+          const token = {token_json};
+          const kind = {kind_json};
+          const fields = [];
+          const set = (el, name) => {{
+            if (!el) return;
+            el.value = token;
+            el.setAttribute('value', token);
+            el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+            el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+            fields.push(name);
+          }};
+          const recaptcha = document.querySelector('textarea[name="g-recaptcha-response"]') || document.getElementById('g-recaptcha-response');
+          const hcaptcha = document.querySelector('textarea[name="h-captcha-response"]') || document.querySelector('[name="h-captcha-response"]');
+          const turnstile = document.querySelector('input[name="cf-turnstile-response"]') || document.querySelector('textarea[name="cf-turnstile-response"]');
+          if (kind === 'recaptcha') set(recaptcha, 'g-recaptcha-response');
+          else if (kind === 'hcaptcha') set(hcaptcha, 'h-captcha-response');
+          else if (kind === 'turnstile') set(turnstile, 'cf-turnstile-response');
+          if (!fields.length) {{
+            set(recaptcha, 'g-recaptcha-response');
+            set(hcaptcha, 'h-captcha-response');
+            set(turnstile, 'cf-turnstile-response');
+          }}
+          return {{ fields }};
+        }})()"#
+    );
+    session
+        .evaluate(&script, false)
+        .await
+        .unwrap_or(Value::Null)
+}
+
+/// Whether any known response field on the page holds a token.
+async fn response_token_present(session: &mut uc_browser::CdpSession) -> bool {
+    const SCRIPT: &str = r#"(() => {
+      const selectors = [
+        'textarea[name="g-recaptcha-response"]',
+        '#g-recaptcha-response',
+        'textarea[name="h-captcha-response"]',
+        '[name="h-captcha-response"]',
+        'input[name="cf-turnstile-response"]',
+        'textarea[name="cf-turnstile-response"]'
+      ];
+      return selectors.some((selector) => {
+        const el = document.querySelector(selector);
+        return !!(el && el.value && el.value.length > 0);
+      });
+    })()"#;
+    session
+        .evaluate(SCRIPT, false)
+        .await
+        .ok()
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
 }
 
 /// Resolve a challenge on the attached page.
@@ -1010,6 +1117,7 @@ pub async fn resolve_challenge(
             "base_url": defaults.base_url,
             "model": defaults.model,
             "healthy": healthy,
+            "note": "health probe only; the bridge is used by the solver and discovery clients, not as a CAPTCHA solver",
         }));
     }
 
@@ -1062,13 +1170,51 @@ pub async fn resolve_challenge(
     }
 
     let solution = dispatcher.solve(task_type, params).await;
-    let resolved = solution.is_some();
-    steps.push(json!({
+    let mut resolved = false;
+    let mut step = json!({
         "path": "provider_api",
         "service": service_name(service),
         "task_type": task_type,
-        "resolved": resolved,
-    }));
+        "resolved": false,
+    });
+    if let Some(solution) = &solution {
+        let keys: Vec<String> = solution
+            .as_object()
+            .map(|object| object.keys().cloned().collect())
+            .unwrap_or_default();
+        step["solution_keys"] = json!(keys);
+        if let Some(token) = solution_token(solution) {
+            let injected = inject_solution_token(&mut session.cdp, kind, &token).await;
+            let token_present = response_token_present(&mut session.cdp).await;
+            step["injected"] = injected;
+            step["token_present"] = json!(token_present);
+            step["cleared"] = json!(token_present);
+            step["verified"] = json!(token_present);
+            resolved = token_present;
+        } else if let Some(text) = solution
+            .get("text")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            let outcome = type_and_submit(&mut session.cdp, text).await;
+            step["text"] = json!(text);
+            for key in ["typed", "input_selector", "submitted", "submit", "error"] {
+                if let Some(value) = outcome.get(key) {
+                    step[key] = value.clone();
+                }
+            }
+            step["verified"] = json!(false);
+            resolved = outcome
+                .get("typed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        } else {
+            step["error"] = json!("provider returned a solution with no token or text");
+        }
+    }
+    step["resolved"] = json!(resolved);
+    steps.push(step);
 
     Ok(json!({
         "session_id": session_id,
@@ -1078,7 +1224,6 @@ pub async fn resolve_challenge(
         "resolved_by": if resolved { Some("provider_api") } else { None },
         "page_url": page_url,
         "task_type": task_type,
-        "solution": solution,
         "steps": steps,
     }))
 }
@@ -1087,7 +1232,7 @@ pub async fn resolve_challenge(
 fn service_name(service: CaptchaService) -> &'static str {
     match service {
         CaptchaService::Capsolver => "capsolver",
-        CaptchaService::Twocaptcha => "twocaptcha",
+        CaptchaService::Twocaptcha => "2captcha",
         CaptchaService::Anticaptcha => "anticaptcha",
         CaptchaService::Local => "local",
     }
@@ -1125,6 +1270,29 @@ pub fn provider_catalogue() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_solution_tokens_are_extracted_from_known_fields() {
+        assert_eq!(
+            solution_token(&json!({"gRecaptchaResponse": "token-a"})).as_deref(),
+            Some("token-a")
+        );
+        assert_eq!(
+            solution_token(&json!({"hcaptchaResponse": "token-b"})).as_deref(),
+            Some("token-b")
+        );
+        assert_eq!(
+            solution_token(&json!({"cf-turnstile-response": "token-c"})).as_deref(),
+            Some("token-c")
+        );
+        assert_eq!(solution_token(&json!({"text": "KGH2S"})), None);
+    }
+
+    #[test]
+    fn the_twocaptcha_service_name_matches_the_dispatcher() {
+        assert_eq!(service_name(CaptchaService::Twocaptcha), "2captcha");
+        assert_eq!(service_name(CaptchaService::Capsolver), "capsolver");
+    }
 
     #[test]
     fn challenge_types_map_onto_provider_tasks() {

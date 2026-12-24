@@ -50,9 +50,10 @@ tag silently changes what every task executes.
 
 ### Headful mode and Xvfb
 
-The image ships `Xvfb`. `mcp_uc_browser_launch` with `headless_mode: false`
-starts a virtual display on demand (`crates/uc-mcp/src/display.rs`) and points
-`DISPLAY` at it, so a headful Chrome runs inside the read-only task container.
+The image ships `Xvfb`. `mcp_uc_browser_launch` defaults to `headless_mode: true`;
+with `headless_mode: false` it starts a virtual display on demand
+(`crates/uc-mcp/src/display.rs`) and points `DISPLAY` at it, so a headful Chrome
+runs inside the read-only task container.
 
 This matters for Cloudflare: a managed challenge clears for a headful browser
 and does not clear for `--headless=new`, which is what the challenge is designed
@@ -159,7 +160,7 @@ The values must be the **qualified** names. ARTEX matches these lists with
 | `/home/exec` is a 128 MB tmpfs | Too small for a Chrome profile, which is why the profile root is not left at its default under `$HOME`. |
 | `/home/exec` is owned by root | The image runs as uid 10001, so it cannot create `$HOME/.local` or Chrome's crash database there. Chrome then aborts with `chrome_crashpad_handler: --database is required` and the launch surfaces only as a DevTools port timeout. The server probes `$HOME` at startup and, when it is not writable, points `HOME` at `<profile root>/home` and logs a warning. Mount the tmpfs with `uid=10001,gid=10001` to avoid the fallback. |
 | `/tmp` is a 128 MB tmpfs, `noexec` | `--disable-dev-shm-usage` is already passed, so Chrome uses `/tmp` instead of `/dev/shm`. Keep one or two sessions per container. |
-| `CapDrop: ALL`, `no-new-privileges` | Chrome's namespace sandbox cannot start. Launch with `headless_mode: true`, which makes the kernel add `--no-sandbox`. A headed launch will fail. |
+| `CapDrop: ALL`, `no-new-privileges` | Chrome's namespace sandbox cannot start. Both launch modes pass `--no-sandbox`; `headless_mode: true` adds `--headless=new`, and `headless_mode: false` starts `Xvfb` on demand (Linux only), so a headed launch works inside the container. |
 | `PidsLimit: 256` | One Chrome instance uses roughly 20–40 processes. Fine for one or two sessions; not for eight. |
 | `NanoCpus: 2` | Serialise work per task. Human-timed interaction is wall-clock bound, not CPU bound, so this is workable. |
 | Task-scoped network | The container reaches the internet only through the task's egress proxy. |
@@ -444,12 +445,20 @@ sell prepaid gigabytes and hand out a trial allowance with no card:
 target accepts the IPs and to run a task end to end. It is a test allowance, not
 a deployment: the trial stops when the volume or the days run out.
 
-Wire one in with `mcp_uc_configure_proxy`, which takes authenticated entries:
+Wire one in through `scripts/residential-egress-proxy.js`: Chrome rejects
+credentials in `--proxy-server`, so `mcp_uc_configure_proxy` refuses credentialed
+entries. Start the local listener with `--allow-no-auth --upstream`, then point
+the tool at the unauthenticated listener:
+
+```sh
+node scripts/residential-egress-proxy.js --port 8899 --host 172.17.0.1 \
+  --allow-no-auth --upstream 'http://user:pass@gateway.provider.example:1000'
+```
 
 ```jsonc
 { "name": "mcp_uc_configure_proxy",
   "arguments": {
-    "proxies": ["http://user:pass@gateway.provider.example:1000"],
+    "proxies": ["http://172.17.0.1:8899"],
     "mode": "rotating",
     "validate_asn": true
   } }
@@ -461,7 +470,8 @@ residential, which is the check that matters — a provider's "residential" pool
 can still hand out hosting ranges.
 
 For a sticky session across a login flow, most providers encode the session in
-the password field (`session-abc123`), so keep `mode: "static"` and one entry.
+the password field (`session-abc123`), so keep `mode: "static"` and one entry,
+and pass that upstream URL to `--upstream`.
 
 Beyond the trial, residential traffic is billed per gigabyte and browser work is
 cheap by that measure — a task that loads a few hundred pages moves a few
@@ -475,10 +485,17 @@ leaves the extension resolvers that need no secrets — `raptor-turnstile`,
 `captcha-helper`, `captchax`, `blazcaptcha`, `rea-extractor`,
 `universal-captcha-detector` — plus the in-browser path.
 
-If you need the provider API path or the BYOK solver inside ARTEX, the key has to
-reach the process another way: bake it into an image layer you control, or mount
-a settings document and point `UC_SETTINGS_PATH` at it. Do not put it in the
-profile JSON.
+For the provider API path, pass `api_key` in the `mcp_uc_resolve_challenge`
+call; for a BYOK solver, pass `solver_secrets` in the same call. Both are tool
+arguments, not profile environment, so the runner's name filter does not see
+them. Alternatively bake the key into an image layer you control. Do not put it
+in the profile JSON.
+
+`UC_SETTINGS_PATH` (or `--settings`) loads the UC-2 settings document and applies
+only the fields that map onto this server's runtime: the first OpenRouter key
+(`OPENROUTER_API_KEY`), the Claude proxy URL and model (`ANTHROPIC_BASE_URL`,
+`CLAUDE_PROXY_MODEL`), and the proxy list when proxies are enabled in the settings. It
+does not supply `UC_CAPTCHA_API_KEY` or `UC_AI_API_KEY`.
 
 ## 6. Verify
 

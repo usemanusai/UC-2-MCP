@@ -34,7 +34,7 @@ use crate::tools::{
 pub const SERVER_NAME: &str = "uc-mcp-server";
 
 /// Server version reported during `initialize`.
-pub const SERVER_VERSION: &str = "2.0.0";
+pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Instructions sent to the client with the handshake.
 pub const SERVER_INSTRUCTIONS: &str = "\
@@ -44,10 +44,11 @@ Call mcp_uc_browser_launch first: it starts Chrome behind the ARTEX recording \
 proxy and returns a session_id. Every other tool accepts that session_id and \
 falls back to the most recently launched session when it is omitted.
 
-Element resolution is three-tier: pass explicit_selector for Tier 1, a field \
-role for the 510-selector heuristic corpus in Tier 2, and neither for the \
-deterministic DOM tree search in Tier 3. Interactions use Bézier cursor paths \
-and Gaussian typing jitter, so they take real wall-clock time.
+Element resolution is four-tier: pass explicit_selector for Tier 1, a field \
+role for the 9,936-selector heuristic corpus in Tier 2, neither for the \
+deterministic DOM tree search in Tier 3, and the REA extension's live selector \
+map for Tier 4. Interactions use Bézier cursor paths and Gaussian typing \
+jitter, so they take real wall-clock time.
 
 Close sessions with mcp_uc_browser_close; a leaked session keeps a Chrome \
 process alive until the server exits.";
@@ -70,6 +71,21 @@ impl UcMcpServer {
         &self.state
     }
 
+    /// Run one tool body under the configured per-call deadline.
+    async fn with_timeout<F>(&self, tool: &'static str, body: F) -> ToolResult<Value>
+    where
+        F: Future<Output = ToolResult<Value>>,
+    {
+        let limit = self.state.config.tool_timeout;
+        match tokio::time::timeout(limit, body).await {
+            Ok(outcome) => outcome,
+            Err(_) => Err(crate::error::UcMcpError::Timeout(format!(
+                "{tool} exceeded the {}s tool deadline",
+                limit.as_secs()
+            ))),
+        }
+    }
+
     /// Run one tool body and record it.
     async fn dispatch<F>(
         &self,
@@ -81,7 +97,7 @@ impl UcMcpServer {
         F: Future<Output = ToolResult<Value>>,
     {
         let started = Instant::now();
-        let outcome = body.await;
+        let outcome = self.with_timeout(tool, body).await;
         finish_call(&self.state, tool, session_id.as_deref(), started, outcome).await
     }
 
@@ -94,7 +110,9 @@ impl UcMcpServer {
         Parameters(args): Parameters<BrowserLaunchArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let started = Instant::now();
-        let outcome = browser::launch(&self.state, args).await;
+        let outcome = self
+            .with_timeout("mcp_uc_browser_launch", browser::launch(&self.state, args))
+            .await;
         let session = outcome
             .as_ref()
             .ok()
@@ -130,7 +148,7 @@ impl UcMcpServer {
 
     #[tool(
         name = "mcp_uc_locate_element",
-        description = "Locates target HTML elements using UC-2's 3-tier CSS fallback engine: explicit selector, 510-selector heuristic corpus, then DOM tree search."
+        description = "Locates target HTML elements using UC-2's four-tier resolver: explicit selector, 9,936-selector heuristic corpus, DOM tree search, then the REA extension's live selector map."
     )]
     async fn locate_element(
         &self,
@@ -181,7 +199,7 @@ impl UcMcpServer {
 
     #[tool(
         name = "mcp_uc_resolve_challenge",
-        description = "Executes automated verification challenge resolution via in-browser solving, the local Claude OCR proxy bridge, or provider APIs."
+        description = "Resolves a verification challenge through in-browser solving, the local CPU OCR tier, the solver extensions, a Claude proxy bridge health probe, or provider APIs. Each path reports its own outcome, measured from the page where a token exists."
     )]
     async fn resolve_challenge(
         &self,
@@ -231,7 +249,7 @@ impl UcMcpServer {
 
     #[tool(
         name = "mcp_uc_list_solvers",
-        description = "Lists the seven Chrome Web Store solver extensions in the UC-2 catalogue with their CAPTCHA capabilities, host scopes, priority, and required credentials."
+        description = "Lists the seven-entry UC-2 solver catalogue (six Chrome Web Store packages plus the REA capture suite) with CAPTCHA capabilities, host scopes, priority, and required credentials."
     )]
     async fn list_solvers(
         &self,
@@ -380,5 +398,28 @@ mod tests {
         assert_eq!(info.server_info.name, SERVER_NAME);
         assert_eq!(info.server_info.version, SERVER_VERSION);
         assert!(info.instructions.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_tool_call_past_the_deadline_times_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = ServerState::new(crate::config::ServerConfig {
+            settings_path: None,
+            egress_proxy: None,
+            telemetry_db: dir.path().join("telemetry.sqlite"),
+            profile_root: dir.path().join("profiles"),
+            chrome_binary: None,
+            max_sessions: 2,
+            tool_timeout: std::time::Duration::from_millis(10),
+        })
+        .await
+        .unwrap();
+        let server = UcMcpServer::new(state);
+        let outcome = server
+            .with_timeout("test", async {
+                std::future::pending::<ToolResult<Value>>().await
+            })
+            .await;
+        assert!(matches!(outcome, Err(crate::error::UcMcpError::Timeout(_))));
     }
 }

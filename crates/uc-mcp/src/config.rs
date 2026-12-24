@@ -223,6 +223,92 @@ fn is_writable_dir(path: &Path) -> bool {
     }
 }
 
+/// Apply the UC-2 settings document at `path` to the process environment.
+///
+/// The document is the same one the UC-2 GUI writes. Only the fields that map
+/// onto this server's runtime are applied, and only when the corresponding
+/// environment variable is unset, so explicit configuration always wins.
+pub fn apply_settings_file(path: &Path) -> Result<Vec<String>, String> {
+    if !path.is_file() {
+        return Err(format!(
+            "UC_SETTINGS_PATH points at {} which is not a file",
+            path.display()
+        ));
+    }
+    let loaded = uc_core::settings::load_document(path, &uc_core::settings::PlainCipher).map_err(
+        |error| {
+            format!(
+                "could not read settings document {}: {error}",
+                path.display()
+            )
+        },
+    )?;
+    if loaded.origin == uc_core::settings::SettingsOrigin::Defaults {
+        return Err(format!(
+            "settings document {} is empty or unreadable",
+            path.display()
+        ));
+    }
+    let settings = uc_core::settings::GuiSettings::from_document(&loaded.document);
+    let mut applied = Vec::new();
+    apply_gui_settings(&settings, &mut |name, value| {
+        if std::env::var_os(name).is_none() && !value.trim().is_empty() {
+            std::env::set_var(name, value.trim());
+            applied.push(name.to_string());
+        }
+    });
+    if settings.proxy_enabled && !settings.proxy_list_path.trim().is_empty() {
+        let list_path = PathBuf::from(settings.proxy_list_path.trim());
+        match std::fs::read_to_string(&list_path) {
+            Ok(text) => {
+                let proxies: Vec<String> = text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                    .map(str::to_string)
+                    .collect();
+                if !proxies.is_empty() {
+                    let mode = if settings.dynamic_proxy_enabled {
+                        uc_core::proxy::RotationMode::Rotating
+                    } else {
+                        uc_core::proxy::RotationMode::Static
+                    };
+                    let accepted = uc_core::proxy::ProxyRotator::global().load(&proxies, mode);
+                    applied.push(format!("proxy_list:{accepted}"));
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "[uc-mcp] settings proxy_list_path {} could not be read: {error}",
+                    list_path.display()
+                );
+            }
+        }
+    }
+    Ok(applied)
+}
+
+/// Apply the settings fields that map onto runtime environment variables.
+pub fn apply_gui_settings(
+    settings: &uc_core::settings::GuiSettings,
+    set_env: &mut dyn FnMut(&str, &str),
+) {
+    if let Some(key) = settings
+        .openrouter_keys
+        .split(|ch: char| ch == ',' || ch == ';' || ch.is_whitespace())
+        .map(str::trim)
+        .find(|key| !key.is_empty())
+    {
+        set_env("OPENROUTER_API_KEY", key);
+    }
+    if !settings.claude_proxy_url.trim().is_empty() {
+        set_env("ANTHROPIC_BASE_URL", settings.claude_proxy_url.trim());
+    }
+    if !settings.claude_proxy_model.trim().is_empty() {
+        set_env("CLAUDE_PROXY_MODEL", settings.claude_proxy_model.trim());
+    }
+}
+
 /// Hosts that must never be reached through the task's egress proxy.
 const LOOPBACK_HOSTS: [&str; 2] = ["127.0.0.1", "localhost"];
 
@@ -400,5 +486,72 @@ mod tests {
     fn a_no_proxy_that_already_covers_loopback_is_left_alone() {
         assert_eq!(extend_no_proxy("localhost,127.0.0.1"), None);
         assert_eq!(extend_no_proxy("127.0.0.1,localhost,internal.svc"), None);
+    }
+
+    #[test]
+    fn gui_settings_map_onto_runtime_environment_names() {
+        let settings = uc_core::settings::GuiSettings {
+            openrouter_keys: "  sk-one, sk-two  ".to_string(),
+            claude_proxy_url: "http://localhost:9999".to_string(),
+            claude_proxy_model: "model-x".to_string(),
+            ..Default::default()
+        };
+        let mut applied = Vec::new();
+        apply_gui_settings(&settings, &mut |name, value| {
+            applied.push((name.to_string(), value.to_string()));
+        });
+        assert_eq!(
+            applied,
+            vec![
+                ("OPENROUTER_API_KEY".to_string(), "sk-one".to_string()),
+                (
+                    "ANTHROPIC_BASE_URL".to_string(),
+                    "http://localhost:9999".to_string()
+                ),
+                ("CLAUDE_PROXY_MODEL".to_string(), "model-x".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_missing_settings_document_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.json");
+        assert!(apply_settings_file(&missing).is_err());
+    }
+
+    #[test]
+    fn a_plain_settings_document_is_applied() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"var_openrouter_keys":"sk-from-settings","var_claude_proxy_url":"http://localhost:9999","var_claude_proxy_model":"model-from-settings"}"#,
+        )
+        .unwrap();
+        let previous = [
+            ("OPENROUTER_API_KEY", std::env::var_os("OPENROUTER_API_KEY")),
+            ("ANTHROPIC_BASE_URL", std::env::var_os("ANTHROPIC_BASE_URL")),
+            ("CLAUDE_PROXY_MODEL", std::env::var_os("CLAUDE_PROXY_MODEL")),
+        ];
+        for (name, _) in &previous {
+            std::env::remove_var(name);
+        }
+        let applied = apply_settings_file(&path).expect("settings applied");
+        assert!(applied.contains(&"OPENROUTER_API_KEY".to_string()));
+        assert_eq!(
+            std::env::var("OPENROUTER_API_KEY").as_deref(),
+            Ok("sk-from-settings")
+        );
+        assert_eq!(
+            std::env::var("ANTHROPIC_BASE_URL").as_deref(),
+            Ok("http://localhost:9999")
+        );
+        for (name, value) in previous {
+            match value {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
+        }
     }
 }

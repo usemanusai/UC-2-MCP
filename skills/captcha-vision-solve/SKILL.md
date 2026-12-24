@@ -31,7 +31,7 @@ egress ASN; report it and move on. `mcp_uc_resolve_challenge` returns a `hint` s
 
 1. `mcp_uc_list_solvers` first. If a solver covers the family, use `mcp_uc_resolve_challenge`
    — an extension that works is faster and cheaper than this playbook. Come here only when
-   it returns `token_present: false`.
+   it returns `resolved: false` (or an extension step with `token_present: false`).
 2. A vision-capable model in the loop. This skill is instructions for the agent, not a
    program; the classification step is a model call, not a tool call.
 3. A headful session. `mcp_uc_browser_launch` with `headless_mode: false` — the widget
@@ -106,20 +106,23 @@ mcp_uc_interact_human  → click the verify button
 
 ### Round 5 — read the result
 
-`mcp_uc_resolve_challenge` reports the state. Map it:
+`mcp_uc_resolve_challenge` returns `resolved`, `resolved_by`, and a `steps` array.
+Read those fields rather than assuming a state name:
 
-| State | Signal | Action |
+| Result | Signal | Action |
 | --- | --- | --- |
-| solved | token present in the response field | Done. Continue the task. |
-| new images | only the selected tiles were replaced | Re-classify **only** the replaced tiles; do not restart |
-| wrong answer | an incorrect-response message is visible | Back to Round 2 |
-| select more | a select-more message is visible | Classify the tiles you skipped |
-| expired | an expired message is visible | Back to Round 1 |
-| error | an error message is visible | Reload the page and start over |
+| solved | `resolved: true`, `resolved_by` is `in_browser`, `extension`, or `provider_api`, and the step reports `token_present: true` | Done. Continue the task. |
+| typed, unverified | `resolved: true`, `resolved_by: "ocr"`, `verified: false` | The answer was typed and submitted; compare the page to confirm the target accepted it. |
+| widget still showing | `resolved: false` and the extension step has `cleared: false`, `token_present: false`, `widget_present: true` | Screenshot the widget. If only the selected tiles were replaced, re-classify **only** the replaced tiles; if an incorrect-response, select-more, expired, or error message is visible, act on that message (Round 2, Round 3, Round 1, or reload). |
+| path unavailable | a step carries `error` (for example no loaded extension, missing secrets, or no API key) or `hint` | Fix that path or try the next one; do not report a solve. |
 
-The `new images` state is the one that wastes attempts. The widget replaces only the tiles
+The `new images` case is the one that wastes attempts. The widget replaces only the tiles
 you selected and asks about those. Restarting the whole challenge there throws away a
 correct answer.
+
+`steps` records each path that ran (`in_browser`, `ocr`, `extension`,
+`claude_proxy_bridge`, `provider_api`) with its own fields, so read the step that
+actually produced the token instead of the top-level boolean alone.
 
 ## Reporting
 

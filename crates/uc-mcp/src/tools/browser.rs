@@ -37,7 +37,7 @@ pub struct BrowserLaunchArgs {
     /// Target web application URL.
     pub target_url: String,
     /// Headless or headed execution mode.
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub headless_mode: bool,
     /// Remote debugging port; `0` picks a free port automatically.
     #[serde(default = "default_debug_port")]
@@ -239,14 +239,24 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| "Default".to_string());
 
-    let egress_proxy = Some(args.egress_proxy.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .or_else(|| state.config.egress_proxy.clone());
+    let default_proxy = default_egress_proxy();
+    let (egress_proxy, proxy_source) = if args.egress_proxy.trim().is_empty() {
+        (None, "disabled")
+    } else if args.egress_proxy.trim() != default_proxy {
+        (Some(args.egress_proxy.trim().to_string()), "argument")
+    } else if let Some(configured) = state.egress_proxy().await {
+        (Some(configured), "configured")
+    } else if let Some(rotated) = uc_core::proxy::ProxyRotator::global().get_next("http") {
+        (Some(rotated), "rotator")
+    } else {
+        (Some(default_proxy), "default")
+    };
 
     let port = choose_port(args.debug_port);
 
     let mut extra_arguments: Vec<String> = Vec::new();
     if let Some(proxy) = &egress_proxy {
+        crate::redact::validate_browser_proxy(proxy).map_err(UcMcpError::InvalidArgument)?;
         extra_arguments.push(format!("--proxy-server={proxy}"));
         // The ARTEX recording proxy terminates TLS with its own CA.
         extra_arguments.push("--ignore-certificate-errors-spki-list=".to_string());
@@ -275,22 +285,25 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
     // A headful Chrome needs a window server. Cloudflare's managed challenge
     // clears for a headful browser and never clears for `--headless=new`, so
     // the display is started on demand rather than left to the operator.
-    let mut display = None;
+    #[allow(unused_mut)]
+    let mut display: Option<crate::display::Display> = None;
     if !args.headless_mode {
-        match crate::display::ensure_display() {
-            Ok(resolved) => {
-                extra_arguments.push("--window-size=1920,1080".to_string());
-                extra_arguments.push("--window-position=0,0".to_string());
-                // The task container runs as an unprivileged uid with no user
-                // namespaces and no GPU, so Chrome's setuid sandbox cannot
-                // start and the GPU process has nothing to bind. The headless
-                // branch already passes both; headful needs them for the same
-                // reason or Chrome exits before DevTools answers.
-                extra_arguments.push("--no-sandbox".to_string());
-                extra_arguments.push("--disable-gpu".to_string());
-                display = Some(resolved);
+        extra_arguments.push("--window-size=1920,1080".to_string());
+        extra_arguments.push("--window-position=0,0".to_string());
+        // Linux needs a window server; Windows and macOS have one natively.
+        #[cfg(target_os = "linux")]
+        {
+            match crate::display::ensure_display() {
+                Ok(resolved) => {
+                    // The task container runs as an unprivileged uid with no
+                    // user namespaces and no GPU, so Chrome's setuid sandbox
+                    // cannot start and the GPU process has nothing to bind.
+                    extra_arguments.push("--no-sandbox".to_string());
+                    extra_arguments.push("--disable-gpu".to_string());
+                    display = Some(resolved);
+                }
+                Err(error) => return Err(UcMcpError::InvalidArgument(error)),
             }
-            Err(error) => return Err(UcMcpError::InvalidArgument(error)),
         }
     }
 
@@ -315,7 +328,7 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
 
     let mut cdp = CdpSession::attach(&browser, Some(&args.target_url)).await?;
     let current_url = cdp.current_url().await.unwrap_or_default();
-    if !current_url.contains(&args.target_url) {
+    if current_url.trim_end_matches('/') != args.target_url.trim_end_matches('/') {
         cdp.navigate(&args.target_url).await?;
     }
 
@@ -409,7 +422,8 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
         "chrome_major_version": chrome_version,
         "headless": args.headless_mode,
         "display": display.as_ref().map(|resolved| resolved.value().to_string()),
-        "egress_proxy": egress_proxy,
+        "egress_proxy": egress_proxy.as_deref().map(crate::redact::redact_url),
+        "proxy_source": proxy_source,
         "persona": persona,
         "launch_attempts_allowed": policy.max_retries,
         "extensions": loaded_extensions,
@@ -498,11 +512,12 @@ pub async fn navigate(state: &ServerState, args: NavigateArgs) -> ToolResult<Val
     let handle = state.sessions.resolve(args.session_id.as_deref()).await?;
     let mut session = handle.lock().await;
 
-    session
-        .cdp
-        .navigate(&args.url)
-        .await
-        .map_err(|error| UcMcpError::Timeout(format!("navigating to {}: {error}", args.url)))?;
+    session.cdp.navigate(&args.url).await.map_err(|error| {
+        UcMcpError::Browser(uc_browser::BrowserError::DevTools(format!(
+            "navigating to {}: {error}",
+            args.url
+        )))
+    })?;
 
     let ready = session
         .cdp
@@ -521,30 +536,80 @@ pub async fn navigate(state: &ServerState, args: NavigateArgs) -> ToolResult<Val
     }))
 }
 
+/// Clip rectangle for a full-page screenshot from `Page.getLayoutMetrics`.
+fn full_page_clip(metrics: &Value) -> Option<Value> {
+    let size = metrics
+        .get("cssContentSize")
+        .or_else(|| metrics.get("contentSize"))?;
+    let width = size.get("width").and_then(Value::as_f64)?;
+    let height = size.get("height").and_then(Value::as_f64)?;
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    Some(json!({
+        "x": 0.0,
+        "y": 0.0,
+        "width": width,
+        "height": height,
+        "scale": 1.0,
+    }))
+}
+
 /// Capture a PNG of the attached page.
 pub async fn screenshot(state: &ServerState, args: ScreenshotArgs) -> ToolResult<Value> {
     let handle = state.sessions.resolve(args.session_id.as_deref()).await?;
     let mut session = handle.lock().await;
 
-    if args.full_page {
+    let png = if args.full_page {
+        let metrics = session
+            .cdp
+            .call("Page.getLayoutMetrics", json!({}))
+            .await
+            .map_err(|error| {
+                UcMcpError::Browser(uc_browser::BrowserError::DevTools(error.to_string()))
+            })?;
+        let params = match full_page_clip(&metrics) {
+            Some(clip) => json!({
+                "format": "png",
+                "captureBeyondViewport": true,
+                "clip": clip,
+            }),
+            None => json!({ "format": "png" }),
+        };
+        let response = session
+            .cdp
+            .call("Page.captureScreenshot", params)
+            .await
+            .map_err(|error| {
+                UcMcpError::Browser(uc_browser::BrowserError::DevTools(error.to_string()))
+            })?;
+        let data = response
+            .get("data")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                UcMcpError::Browser(uc_browser::BrowserError::DevTools(
+                    "Page.captureScreenshot returned no data".to_string(),
+                ))
+            })?;
+        uc_browser::page::base64_decode(data).ok_or_else(|| {
+            UcMcpError::Browser(uc_browser::BrowserError::DevTools(
+                "screenshot payload is not valid base64".to_string(),
+            ))
+        })?
+    } else {
         session
             .cdp
-            .call("Emulation.setDeviceMetricsOverride", json!({}))
+            .screenshot_png()
             .await
-            .ok();
-    }
-
-    let png = session
-        .cdp
-        .screenshot_png()
-        .await
-        .map_err(|error| UcMcpError::Browser(uc_browser::BrowserError::DevTools(error)))?;
+            .map_err(|error| UcMcpError::Browser(uc_browser::BrowserError::DevTools(error)))?
+    };
 
     let encoded = uc_browser::page::base64_encode(&png);
     let mut payload = json!({
         "session_id": session.id,
         "bytes": png.len(),
         "mime_type": "image/png",
+        "full_page": args.full_page,
         "url": session.cdp.current_url().await.unwrap_or_default(),
     });
 
@@ -613,7 +678,7 @@ pub async fn list_sessions(state: &ServerState, args: ListSessionsArgs) -> ToolR
         payload["config"] = json!({
             "profile_root": state.config.profile_root.display().to_string(),
             "telemetry_db": state.config.telemetry_db.display().to_string(),
-            "egress_proxy": state.config.egress_proxy,
+            "egress_proxy": state.egress_proxy().await.as_deref().map(crate::redact::redact_url),
             "settings_path": state.config.settings_path.as_ref().map(|path| path.display().to_string()),
             "tool_timeout_secs": state.config.tool_timeout.as_secs(),
         });
@@ -651,6 +716,18 @@ mod tests {
         assert!(first.starts_with("uc-"));
         assert_eq!(first.len(), 35);
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn a_full_page_clip_uses_the_css_content_size() {
+        let metrics = json!({
+            "cssContentSize": { "width": 1280.0, "height": 2400.0 },
+            "contentSize": { "width": 1280.0, "height": 2400.0 }
+        });
+        let clip = full_page_clip(&metrics).expect("clip");
+        assert_eq!(clip["width"], 1280.0);
+        assert_eq!(clip["height"], 2400.0);
+        assert!(full_page_clip(&json!({})).is_none());
     }
 
     #[test]

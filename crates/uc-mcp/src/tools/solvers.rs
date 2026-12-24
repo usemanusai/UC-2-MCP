@@ -1,4 +1,4 @@
-//! The seven solver extensions in the UC-2 catalogue.
+//! The seven solver extensions in the UC-2 catalogue (six Chrome Web Store packages plus the REA capture suite).
 //!
 //! UC-2 ships a curated set of Chrome Web Store solver extensions
 //! (`uc_env::solvers::SOLVERS`). This module exposes that catalogue as a tool,

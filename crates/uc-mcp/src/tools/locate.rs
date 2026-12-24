@@ -1,7 +1,7 @@
 //! Element location tools: the four-tier locator and the accessibility tree.
 //!
 //! Tier 1 resolves an explicit CSS selector across every frame. Tier 2 walks the
-//! 510-selector heuristic corpus in `uc-kernel`. Tier 3 extracts the DOM and
+//! 9,936-selector heuristic corpus in `uc-kernel`. Tier 3 extracts the DOM and
 //! scores candidate selectors by attribute stability, which is the deterministic
 //! stand-in for an LLM tree search. Tier 4 asks the REA extension for its live
 //! selector map, which is what the page contains right now rather than what a

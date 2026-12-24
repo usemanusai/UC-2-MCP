@@ -69,13 +69,18 @@ fn main() -> Result<()> {
     }
 
     if let Some(path) = &config.settings_path {
-        if !path.is_file() {
-            bail!(
-                "UC_SETTINGS_PATH points at {} which is not a file",
-                path.display()
-            );
+        match uc_mcp::config::apply_settings_file(path) {
+            Ok(applied) => tracing::info!(
+                "[uc-mcp] settings document {} applied: {}",
+                path.display(),
+                if applied.is_empty() {
+                    "no runtime fields".to_string()
+                } else {
+                    applied.join(", ")
+                }
+            ),
+            Err(error) => bail!("{error}"),
         }
-        tracing::info!("[uc-mcp] settings document: {}", path.display());
     }
 
     if let Some(home) = uc_mcp::config::ensure_writable_home(&config.profile_root) {
