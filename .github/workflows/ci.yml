@@ -6,11 +6,6 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      run_solver_e2e:
-        description: "Also run the solver-extension end-to-end test (downloads from the Chrome Web Store)"
-        type: boolean
-        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -91,8 +86,8 @@ jobs:
 
   solver:
     name: Solver extension end-to-end
-    if: github.event_name == 'workflow_dispatch' && inputs.run_solver_e2e
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -108,5 +103,5 @@ jobs:
       - name: Build
         run: cargo build -p uc-mcp
 
-      - name: Download a solver package and activate it over CDP
+      - name: Download the solver packages, configure them, and drive the extension path
         run: node scripts/mcp-solver-e2e.js target/debug/uc-mcp

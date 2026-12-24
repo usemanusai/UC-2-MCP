@@ -337,7 +337,7 @@ The values must be the **qualified** names. ARTEX matches these lists with
 cargo test -p uc-mcp                                 # 57 unit tests
 node scripts/mcp-smoke.js target/debug/uc-mcp        # 81 MCP conformance checks
 node scripts/mcp-browser-e2e.js target/debug/uc-mcp  # 33 real-browser checks
-node scripts/mcp-solver-e2e.js target/debug/uc-mcp   # 16 solver-extension checks
+node scripts/mcp-solver-e2e.js target/debug/uc-mcp   # 31 solver-extension checks
 ```
 
 `scripts/mcp-smoke.js` spawns the binary, performs the `initialize` handshake,
@@ -350,10 +350,15 @@ Chrome through the tools: launch, stealth (asserting `navigator.webdriver` is
 a scroll, the accessibility tree, a PNG screenshot, and teardown. It needs a
 Chrome installation and takes about thirty seconds.
 
-`scripts/mcp-solver-e2e.js` downloads the Raptor Turnstile package from the
-Chrome Web Store, seeds a profile with it, launches Chrome, asserts the package
-loaded over CDP, and drives `mcp_uc_resolve_challenge` down the extension path.
-It needs network access to the Chrome Web Store.
+`scripts/mcp-solver-e2e.js` downloads the Raptor Turnstile and Captcha Helper
+packages from the Chrome Web Store, seeds a profile with them, launches Chrome,
+asserts both loaded over CDP and that the post-launch configurator wrote each
+one's storage in its own popup context, then drives `mcp_uc_resolve_challenge`
+down the extension path: the Turnstile family routes to Raptor Turnstile, an
+image family routes to Captcha Helper and reports `cleared: false` with the
+unverifiable note, and a pinned solver that cannot handle the family is refused.
+It needs network access to the Chrome Web Store and runs in CI on every pull
+request.
 
 ### Layout
 
