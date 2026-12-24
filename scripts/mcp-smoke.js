@@ -230,6 +230,18 @@ function check(name, condition, detail) {
     solverPayload.catalogue_size === 7,
     String(solverPayload.catalogue_size)
   );
+  check(
+    "list_solvers reports the registry state",
+    solverPayload.registry && typeof solverPayload.registry.installed === "boolean",
+    JSON.stringify(solverPayload.registry)
+  );
+  check(
+    "a registry failure is reported rather than raised",
+    solverPayload.registry &&
+      (solverPayload.registry.error === null ||
+        typeof solverPayload.registry.error === "string"),
+    JSON.stringify(solverPayload.registry)
+  );
   const slugs = solverPayload.solvers.map((solver) => solver.slug);
   for (const slug of [
     "raptor-turnstile",

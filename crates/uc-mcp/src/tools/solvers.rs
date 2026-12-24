@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use uc_env::crx::{
     inject_solver_force_on, patch_solver_defaults, unpack_crx, InjectOutcome, PatchOutcome,
 };
-use uc_env::registry::{catalogue, install_configured, is_installed};
+use uc_env::registry::{catalogue, install_configured_async, is_installed};
 use uc_env::solvers::{
     download_solver_crx, solver_by_slug, ActivationContext, CaptchaKind, SolverExtension,
     SolverSecrets, SolverStorage,
@@ -72,7 +72,7 @@ pub async fn list_solvers(_state: &ServerState, args: ListSolversArgs) -> ToolRe
     let registry_error = if is_installed() {
         None
     } else {
-        match install_configured() {
+        match install_configured_async().await {
             Ok(_) => None,
             Err(error) => Some(error.to_string()),
         }
