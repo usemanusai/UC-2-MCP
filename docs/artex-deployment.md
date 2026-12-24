@@ -191,11 +191,14 @@ startup, preserving any entries already there.
 
 ### Solver extensions
 
-The seven Chrome Web Store resolvers are the solving path. `mcp_uc_seed_session`
-with `solver_slugs` downloads each CRX from the Chrome Web Store, unpacks it,
-injects the force-on settings and pins it in the profile; `mcp_uc_browser_launch`
-loads the unpacked directories; `mcp_uc_resolve_challenge` with
-`resolution: "extension"` activates the matching one and waits for a token.
+The six Chrome Web Store resolvers plus the local REA capture suite are the
+solving path. `mcp_uc_seed_session` with `solver_slugs` downloads each store CRX
+from the Chrome Web Store, unpacks it, injects the force-on settings and pins it
+in the profile; the local `rea-extractor` record is loaded in place from
+`UC_REA_EXTENSION_DIR` (default `%USERPROFILE%\.mcp\rea-chrome-extension`) with
+no download; `mcp_uc_browser_launch` loads the unpacked directories;
+`mcp_uc_resolve_challenge` with `resolution: "extension"` activates the matching
+one and waits for a token.
 
 That download is ordinary HTTPS egress, so the task's scope must allow the two
 hosts it touches:

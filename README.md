@@ -23,7 +23,7 @@ Real Chrome, human-shaped input, patched fingerprints, and a challenge resolver 
 - **Fingerprint patches.** Rewrites `navigator`, WebGL, canvas and audio surfaces before the page's own scripts run.
 - **Human-shaped input.** Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling, drawn from a 200-personality catalogue.
 - **Element resolution that survives redesigns.** Explicit selector, then a 9,936-selector heuristic corpus, then DOM tree search, then the REA extension's live selector map.
-- **Challenges with a paper trail.** In-browser solving, a local CPU OCR tier for text CAPTCHAs, seven Chrome Web Store resolvers, a Claude OCR bridge, then provider APIs — each path reports its own outcome, and the outcome is read back from the page rather than taken from the solver's word.
+- **Challenges with a paper trail.** In-browser solving, a local CPU OCR tier for text CAPTCHAs, six Chrome Web Store resolvers plus the local REA capture suite, a Claude OCR bridge, then provider APIs — each path reports its own outcome, and the outcome is read back from the page rather than taken from the solver's word.
 - **Egress control.** Proxy rotation, residential ASN validation, and a per-task recording proxy.
 - **Evidence.** PNG screenshots and a SQLite tool-call ledger, exportable as JSON or CSV.
 - **No reimplementation.** Every tool delegates to an existing [UC-2](https://github.com/usemanusai/UC-2) crate and adds only the MCP surface: typed JSON schemas, session lifetime, and telemetry.
@@ -99,7 +99,7 @@ The lab, with the target pages these clips run against:
 | **Fingerprint patches** | Rewrites `navigator`, WebGL, canvas and audio surfaces before the page's own scripts run. |
 | **Human-shaped input** | Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling, drawn from a 200-personality catalogue. |
 | **Element resolution that survives redesigns** | Explicit selector, then a 9,936-selector heuristic corpus, then DOM tree search, then the REA extension's live selector map. |
-| **Challenge handling with a paper trail** | In-browser solving, a local CPU OCR tier for text CAPTCHAs, seven Chrome Web Store resolvers, a Claude OCR bridge, then provider APIs — each path reports its own outcome. |
+| **Challenge handling with a paper trail** | In-browser solving, a local CPU OCR tier for text CAPTCHAs, six Chrome Web Store resolvers plus the local REA capture suite, a Claude OCR bridge, then provider APIs — each path reports its own outcome. |
 | **Egress control** | Proxy rotation, residential ASN validation, and a per-task recording proxy. |
 | **Evidence** | PNG screenshots and a SQLite tool-call ledger, exportable as JSON or CSV. |
 
@@ -129,8 +129,8 @@ corpus, or interaction model is reimplemented here.
 
 ## Solver extensions
 
-UC-2 ships a curated catalogue of seven Chrome Web Store resolvers
-(`uc_env::solvers::SOLVERS`). `mcp_uc_list_solvers` exposes it,
+UC-2 ships a curated catalogue of six Chrome Web Store resolvers plus the local
+REA capture suite (`uc_env::solvers::SOLVERS`). `mcp_uc_list_solvers` exposes it,
 `mcp_uc_seed_session` downloads and installs packages, and
 `mcp_uc_resolve_challenge` activates one through the `Extensions` CDP domain.
 
@@ -386,8 +386,8 @@ The values must be the **qualified** names. ARTEX matches these lists with
 ## Development
 
 ```bash
-cargo test -p uc-mcp                                 # 62 unit tests
-node scripts/mcp-smoke.js target/debug/uc-mcp        # 80 MCP conformance checks
+cargo test -p uc-mcp                                 # 66 unit tests
+node scripts/mcp-smoke.js target/debug/uc-mcp        # 87 MCP conformance checks
 node scripts/mcp-browser-e2e.js target/debug/uc-mcp  # 33 real-browser checks
 node scripts/mcp-solver-e2e.js target/debug/uc-mcp   # 29 solver-extension checks
 ```
@@ -398,7 +398,7 @@ tools, and checks that caller mistakes surface as `-32602 invalid_params`.
 
 `scripts/mcp-browser-e2e.js` serves a local login page and drives a real headless
 Chrome through the tools: launch, stealth (asserting `navigator.webdriver` is
-`false`), all three locator tiers, typing with human WPM timing, a Bézier click,
+`false`), all four locator tiers, typing with human WPM timing, a Bézier click,
 a scroll, the accessibility tree, a PNG screenshot, and teardown. It needs a
 Chrome installation and takes about thirty seconds.
 
