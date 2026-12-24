@@ -62,10 +62,11 @@ not exercise:
 - a real ARTEX task container (the bridge, the egress proxy, the read-only
   rootfs),
 - the solver extensions against a live CAPTCHA on a target site,
-- the local `rea-extractor` record, which resolves from `UC_REA_EXTENSION_DIR`
-  (default `C:\Users\<user>\.mcp\rea-chrome-extension`) instead of a store
-  download, so a machine without that checkout silently loses the fourth
-  locator tier and the live-selector bridge,
+- the hosted `rea-extractor` archive, which `mcp_uc_seed_session` downloads from
+  the solver registry and verifies against its pinned SHA-256 (a `local` record
+  still resolves from `UC_REA_EXTENSION_DIR`, default
+  `C:\Users\<user>\.mcp\rea-chrome-extension`), so a failed install silently
+  loses the fourth locator tier and the live-selector bridge,
 - a Cloudflare managed challenge, which needs a headful browser.
 
 Run those against the test lab before tagging a release that touches the
