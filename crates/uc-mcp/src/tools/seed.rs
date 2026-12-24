@@ -219,7 +219,7 @@ mod tests {
         assert_eq!(value["prefs_written"], true);
         assert!(profile.join("Default").join("Preferences").is_file());
         assert_eq!(value["unknown_solvers"][0], "does-not-exist");
-        assert_eq!(value["catalogue_size"], 8);
+        assert_eq!(value["catalogue_size"], 7);
     }
 
     #[tokio::test]

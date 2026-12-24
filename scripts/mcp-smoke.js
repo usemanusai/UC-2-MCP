@@ -201,13 +201,12 @@ function check(name, condition, detail) {
   check("list_solvers succeeds", solvers.result && !solvers.result.isError);
   const solverPayload = JSON.parse(textOf(solvers.result));
   check(
-    "the solver catalogue has eight entries",
-    solverPayload.catalogue_size === 8,
+    "the solver catalogue has seven entries",
+    solverPayload.catalogue_size === 7,
     String(solverPayload.catalogue_size)
   );
   const slugs = solverPayload.solvers.map((solver) => solver.slug);
   for (const slug of [
-    "raptor-recaptcha",
     "raptor-turnstile",
     "captcha-helper",
     "captchax",
@@ -229,8 +228,9 @@ function check(name, condition, detail) {
     JSON.stringify(solverPayload.uncovered_kinds)
   );
   check(
-    "reCAPTCHA is covered by the Raptor solver",
-    solverPayload.captcha_kinds.recaptcha.includes("raptor-recaptcha"),
+    "reCAPTCHA is reported as uncovered by extensions",
+    solverPayload.uncovered_kinds.includes("recaptcha") &&
+      solverPayload.captcha_kinds.recaptcha.length === 0,
     JSON.stringify(solverPayload.captcha_kinds.recaptcha)
   );
   check(
