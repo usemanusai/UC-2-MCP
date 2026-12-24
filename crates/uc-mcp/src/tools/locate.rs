@@ -558,7 +558,10 @@ mod tests {
             Some(ReaFieldRole::Submit)
         );
         assert_eq!(rea_role_for(ElementType::InputField, Some("unknown")), None);
-        assert_eq!(rea_role_for(ElementType::InputField, Some("   ")), Some(ReaFieldRole::Username));
+        assert_eq!(
+            rea_role_for(ElementType::InputField, Some("   ")),
+            Some(ReaFieldRole::Username)
+        );
     }
 
     #[test]

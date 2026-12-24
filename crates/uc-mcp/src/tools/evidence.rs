@@ -150,8 +150,7 @@ mod tests {
 
     #[test]
     fn arguments_deserialize_with_defaults() {
-        let args: CapturePageEvidenceArgs =
-            serde_json::from_value(json!({})).expect("defaults");
+        let args: CapturePageEvidenceArgs = serde_json::from_value(json!({})).expect("defaults");
         assert!(args.session_id.is_none());
         assert_eq!(args.timeout_ms, DEFAULT_BRIDGE_TIMEOUT_MS);
         assert_eq!(args.attempts, DEFAULT_BRIDGE_ATTEMPTS);
