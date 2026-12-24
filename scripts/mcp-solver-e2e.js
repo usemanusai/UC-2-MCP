@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 // Solver-extension verification for the uc-mcp server.
 //
-// Downloads a real solver package from the Chrome Web Store, seeds a profile
-// with it, launches Chrome, loads the package over the `Extensions` CDP domain,
-// and drives `mcp_uc_resolve_challenge` down the extension path.
+// Downloads real solver packages from the Chrome Web Store, seeds a profile
+// with them, launches Chrome, loads the packages over the `Extensions` CDP
+// domain, configures each one in its own popup context, and drives
+// `mcp_uc_resolve_challenge` down the extension path for the families the
+// catalogue covers.
 //
 // Needs network access to chromewebstore.google.com and a Chrome installation.
 // Usage: node scripts/mcp-solver-e2e.js <path-to-uc-mcp>
@@ -125,41 +127,67 @@ async function call(tool, args) {
 
   const seeded = await call("mcp_uc_seed_session", {
     profile_path: profile,
-    solver_slugs: ["raptor-turnstile"],
-    download_timeout_secs: 120,
+    solver_slugs: ["raptor-turnstile", "captcha-helper"],
+    download_timeout_secs: 180,
   });
-  check("seed_session reports one install", seeded.solver_installs.length === 1);
-  const install = seeded.solver_installs[0];
-  check("the solver downloaded", install.installed === true, JSON.stringify(install));
-  check("the CRX landed on disk", fs.existsSync(install.crx_path), install.crx_path);
-  check("the package unpacked", fs.existsSync(install.directory), install.directory);
-  check(
-    "the unpacked package has a manifest",
-    fs.existsSync(path.join(install.directory, "manifest.json"))
-  );
-  check("the force-on patch was injected", install.force_on === "injected", install.force_on);
-  check("the profile was seeded with the extension", seeded.pinned >= 1, String(seeded.pinned));
+  check("seed_session reports two installs", seeded.solver_installs.length === 2);
+  for (const install of seeded.solver_installs) {
+    check(`the ${install.slug} solver downloaded`, install.installed === true, JSON.stringify(install));
+    check(`the ${install.slug} CRX landed on disk`, fs.existsSync(install.crx_path), install.crx_path);
+    check(`the ${install.slug} package unpacked`, fs.existsSync(install.directory), install.directory);
+    check(
+      `the ${install.slug} package has a manifest`,
+      fs.existsSync(path.join(install.directory, "manifest.json"))
+    );
+    check(
+      `the ${install.slug} force-on patch was injected`,
+      install.force_on === "injected",
+      install.force_on
+    );
+  }
+  check("the profile was seeded with both extensions", seeded.pinned >= 2, String(seeded.pinned));
 
+  const directories = seeded.solver_installs.map((install) => install.directory);
   const launched = await call("mcp_uc_browser_launch", {
     target_url: `http://127.0.0.1:${port}/`,
     headless_mode: true,
     egress_proxy: "",
     profile_path: profile,
-    extension_dirs: [install.directory],
+    extension_dirs: directories,
     persona_seed: 99,
     timeout_secs: 90,
   });
-  check("launch reports the extension", launched.extensions.length === 1);
+  check("launch reports both extensions", launched.extensions.length === 2);
   check(
-    "Chrome loaded the extension over CDP",
-    launched.extensions[0].loaded === true,
-    JSON.stringify(launched.extensions[0])
+    "Chrome loaded both extensions over CDP",
+    launched.extensions.every((extension) => extension.loaded === true),
+    JSON.stringify(launched.extensions)
   );
   check(
-    "the extension got an id",
-    typeof launched.extensions[0].id === "string" && launched.extensions[0].id.length > 0
+    "both extensions got an id",
+    launched.extensions.every(
+      (extension) => typeof extension.id === "string" && extension.id.length > 0
+    )
   );
 
+  // Chrome only wakes a solver's service worker once its popup has run, and the
+  // packages read their settings from that context, so the launch configures
+  // each one in its own page before the first navigation.
+  const config = launched.extension_config;
+  check(
+    "launch reports the post-launch configuration pass",
+    config !== null && typeof config === "object",
+    JSON.stringify(config)
+  );
+  check("the configurator reached Chrome's DevTools endpoint", config.error === null, String(config.error));
+  check(
+    "the configurator wrote storage into both extensions",
+    config.configured.length >= 2,
+    JSON.stringify(config)
+  );
+  check("the configurator counts the pass as a success", config.success === true, JSON.stringify(config));
+
+  // The Turnstile family routes to the Raptor Turnstile extension.
   const resolved = await call("mcp_uc_resolve_challenge", {
     session_id: launched.session_id,
     challenge_type: "interactive_challenge",
@@ -180,11 +208,35 @@ async function call(tool, args) {
   );
   check("the challenge cleared", resolved.resolved === true && resolved.resolved_by === "extension");
 
+  // The image family routes to the Captcha Helper extension. It has no widget
+  // or token to read back, so the extension path must never claim it cleared
+  // the page.
+  const image = await call("mcp_uc_resolve_challenge", {
+    session_id: launched.session_id,
+    challenge_type: "custom_image",
+    captcha_kind: "image_text",
+    resolution: "extension",
+    extension_timeout_secs: 2,
+  });
+  check(
+    "the image family activates the Captcha Helper extension",
+    image.steps[0].solver.slug === "captcha-helper",
+    JSON.stringify(image.steps[0].solver)
+  );
+  check("an image family never claims a clear", image.steps[0].cleared === false, JSON.stringify(image.steps[0]));
+  check(
+    "an image family carries the unverifiable note",
+    typeof image.steps[0].note === "string" && image.steps[0].note.length > 0,
+    JSON.stringify(image.steps[0])
+  );
+  check("an unverified image family is not reported as resolved", image.resolved === false, JSON.stringify(image));
+
+  // A pinned solver that cannot handle the family is refused.
   const pinned = await call("mcp_uc_resolve_challenge", {
     session_id: launched.session_id,
     challenge_type: "interactive_challenge",
     resolution: "extension",
-    solver_slug: "raptor-recaptcha",
+    solver_slug: "captcha-helper",
     extension_timeout_secs: 2,
   });
   check(

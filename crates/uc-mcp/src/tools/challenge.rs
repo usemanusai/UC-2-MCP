@@ -6,7 +6,7 @@
 //!    widget, and verifies the interstitial cleared.
 //! 2. **Local OCR** — `uc-captcha`'s CPU tier reads a text CAPTCHA image over a
 //!    stdin/stdout command contract. No API call, no credits.
-//! 3. **Solver extension** — one of the eight Chrome Web Store resolvers in the
+//! 3. **Solver extension** — one of the seven Chrome Web Store resolvers in the
 //!    UC-2 catalogue, activated through the `Extensions` CDP domain.
 //! 4. **Claude proxy bridge** — the local OCR bridge, health-checked before use.
 //! 5. **Provider APIs** — CapSolver, 2Captcha, or AntiCaptcha through the
