@@ -244,7 +244,7 @@ flowchart LR
   W["Worker goroutine<br/>claims a navigation intent"];
   end
   subgraph MCP["uc-mcp server"]
-  T["Tool registry<br/>14 typed tools"];
+  T["Tool registry<br/>15 typed tools"];
   R["Session registry<br/>browser plus CDP page"];
   D["Telemetry<br/>SQLite tool-call ledger"];
   end
@@ -395,8 +395,8 @@ The values must be the **qualified** names. ARTEX matches these lists with
 ## Development
 
 ```bash
-cargo test -p uc-mcp                                 # 66 unit tests
-node scripts/mcp-smoke.js target/debug/uc-mcp        # 87 MCP conformance checks
+cargo test -p uc-mcp                                 # 67 unit tests
+node scripts/mcp-smoke.js target/debug/uc-mcp        # 89 MCP conformance checks
 node scripts/mcp-browser-e2e.js target/debug/uc-mcp  # 33 real-browser checks
 node scripts/mcp-solver-e2e.js target/debug/uc-mcp   # 29 solver-extension checks
 ```
