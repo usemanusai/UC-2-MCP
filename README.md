@@ -369,7 +369,7 @@ The values must be the **qualified** names. ARTEX matches these lists with
 
 ```bash
 cargo test -p uc-mcp                                 # 62 unit tests
-node scripts/mcp-smoke.js target/debug/uc-mcp        # 81 MCP conformance checks
+node scripts/mcp-smoke.js target/debug/uc-mcp        # 80 MCP conformance checks
 node scripts/mcp-browser-e2e.js target/debug/uc-mcp  # 33 real-browser checks
 node scripts/mcp-solver-e2e.js target/debug/uc-mcp   # 29 solver-extension checks
 ```
