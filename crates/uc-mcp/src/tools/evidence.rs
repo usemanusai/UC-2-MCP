@@ -1,0 +1,178 @@
+//! `mcp_uc_capture_page_evidence` — the REA capture bridge as a tool.
+//!
+//! The `rea-extractor` extension answers two page questions over CDP: the login
+//! form's resilient selectors and the passive anti-bot verdict. This tool asks
+//! both for the current page of a live session and returns them as one evidence
+//! record, so an agent can type into the right fields and know whether the page
+//! is behind a challenge without guessing either.
+//!
+//! Nothing here fills a field: UC types credentials itself through
+//! `Input.insertText`, and a verdict is reported exactly as the extension
+//! measured it.
+
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use uc_browser::rea_bridge::{
+    capture_login_form_with, challenge_verdict_with, live_selectors_with, DEFAULT_BRIDGE_ATTEMPTS,
+    DEFAULT_BRIDGE_TIMEOUT_MS,
+};
+
+use crate::error::ToolResult;
+use crate::state::ServerState;
+use crate::tools::browser::note_call;
+
+/// Arguments for `mcp_uc_capture_page_evidence`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CapturePageEvidenceArgs {
+    /// Session to inspect; defaults to the most recent one.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// Deadline for one bridge round trip, in milliseconds.
+    #[serde(default = "default_timeout_ms")]
+    pub timeout_ms: u64,
+    /// Attempts per bridge command before the call is reported as failed.
+    #[serde(default = "default_attempts")]
+    pub attempts: u32,
+    /// Skip the login-form capture and ask only for the challenge verdict.
+    #[serde(default)]
+    pub challenge_only: bool,
+    /// Include the extension's live selector map for the tab.
+    #[serde(default = "default_true")]
+    pub include_live_map: bool,
+    /// Re-capture the page instead of reading the warm map.
+    #[serde(default)]
+    pub force_live_refresh: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_timeout_ms() -> u64 {
+    DEFAULT_BRIDGE_TIMEOUT_MS
+}
+
+fn default_attempts() -> u32 {
+    DEFAULT_BRIDGE_ATTEMPTS
+}
+
+/// Capture the login form and the challenge verdict for the current page.
+pub async fn capture_page_evidence(
+    state: &ServerState,
+    args: CapturePageEvidenceArgs,
+) -> ToolResult<Value> {
+    let handle = state.sessions.resolve(args.session_id.as_deref()).await?;
+    let mut session = handle.lock().await;
+    note_call(&mut session);
+
+    let session_id = session.id.clone();
+    let url = session.cdp.current_url().await.unwrap_or_default();
+    let title = session.cdp.title().await.unwrap_or_default();
+
+    let timeout_ms = args.timeout_ms.max(1);
+    let attempts = args.attempts.max(1);
+
+    let challenge = challenge_verdict_with(&mut session.cdp, timeout_ms, attempts).await?;
+
+    let login_form = if args.challenge_only {
+        None
+    } else {
+        Some(capture_login_form_with(&mut session.cdp, timeout_ms, attempts).await?)
+    };
+
+    let mut result = json!({
+        "session_id": session_id,
+        "url": url,
+        "title": title,
+        "solver": "rea-extractor",
+        "challenge": challenge,
+        "challenge_clear": challenge.is_clear(),
+        "timeout_ms": timeout_ms,
+        "attempts": attempts,
+    });
+
+    if args.include_live_map {
+        let live = live_selectors_with(
+            &mut session.cdp,
+            args.force_live_refresh,
+            timeout_ms,
+            attempts,
+        )
+        .await?;
+        let map = result.as_object_mut().expect("object literal above");
+        map.insert(
+            "live_map".to_string(),
+            json!({
+                "url": live.url,
+                "title": live.title,
+                "age_ms": live.age_ms,
+                "stale": live.stale,
+                "total_elements": live.total_elements,
+                "unique_selectors": live.unique_selectors,
+                "shadow_roots_pierced": live.shadow_roots_pierced,
+                "iframes_pierced": live.iframes_pierced,
+                "selectors": live.selectors,
+            }),
+        );
+    }
+
+    if let Some(capture) = &login_form {
+        let map = result.as_object_mut().expect("object literal above");
+        map.insert("login_form".to_string(), json!(capture));
+        map.insert(
+            "has_credentials".to_string(),
+            json!(capture.has_credentials()),
+        );
+        map.insert(
+            "selectors".to_string(),
+            json!({
+                "username": capture.username,
+                "password": capture.password,
+                "submit": capture.submit,
+            }),
+        );
+    }
+
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_match_the_bridge_constants() {
+        assert_eq!(default_timeout_ms(), DEFAULT_BRIDGE_TIMEOUT_MS);
+        assert_eq!(default_attempts(), DEFAULT_BRIDGE_ATTEMPTS);
+    }
+
+    #[test]
+    fn arguments_deserialize_with_defaults() {
+        let args: CapturePageEvidenceArgs =
+            serde_json::from_value(json!({})).expect("defaults");
+        assert!(args.session_id.is_none());
+        assert_eq!(args.timeout_ms, DEFAULT_BRIDGE_TIMEOUT_MS);
+        assert_eq!(args.attempts, DEFAULT_BRIDGE_ATTEMPTS);
+        assert!(!args.challenge_only);
+        assert!(args.include_live_map);
+        assert!(!args.force_live_refresh);
+
+        let args: CapturePageEvidenceArgs = serde_json::from_value(json!({
+            "session_id": "session-abc",
+            "timeout_ms": 2500,
+            "attempts": 3,
+            "challenge_only": true,
+            "include_live_map": false,
+            "force_live_refresh": true
+        }))
+        .expect("explicit");
+        assert_eq!(args.session_id.as_deref(), Some("session-abc"));
+        assert_eq!(args.timeout_ms, 2500);
+        assert_eq!(args.attempts, 3);
+        assert!(args.challenge_only);
+        assert!(!args.include_live_map);
+        assert!(args.force_live_refresh);
+    }
+}

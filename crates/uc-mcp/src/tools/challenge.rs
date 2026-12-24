@@ -102,12 +102,6 @@ pub struct SolverSecretsArgs {
     /// BYOK endpoint override.
     #[serde(default)]
     pub byok_base_url: Option<String>,
-    /// AIMS roll number for the site autofill extension.
-    #[serde(default)]
-    pub aims_username: Option<String>,
-    /// AIMS password for the site autofill extension.
-    #[serde(default)]
-    pub aims_password: Option<String>,
     /// Legacy Gemini key for the LLM solver.
     #[serde(default)]
     pub gemini_api_key: Option<String>,
@@ -119,12 +113,6 @@ impl SolverSecretsArgs {
         let mut secrets = SolverSecrets::from_env();
         if let Some(key) = non_empty(&self.gemini_api_key) {
             secrets.gemini_api_key = Some(key);
-        }
-        if let Some(value) = non_empty(&self.aims_username) {
-            secrets.aims_username = Some(value);
-        }
-        if let Some(value) = non_empty(&self.aims_password) {
-            secrets.aims_password = Some(value);
         }
         if let Some(provider_id) = non_empty(&self.byok_provider) {
             if let Some(provider) = provider_by_id(&provider_id) {
@@ -1332,8 +1320,8 @@ mod tests {
     #[test]
     fn hosts_are_extracted_from_urls() {
         assert_eq!(
-            host_of("https://aims.iith.ac.in/login?x=1"),
-            Some("aims.iith.ac.in".to_string())
+            host_of("https://login.example.edu/signin?x=1"),
+            Some("login.example.edu".to_string())
         );
         assert_eq!(
             host_of("http://user:pass@example.com:8080/path"),

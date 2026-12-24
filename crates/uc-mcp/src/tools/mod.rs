@@ -7,6 +7,7 @@
 
 pub mod browser;
 pub mod challenge;
+pub mod evidence;
 pub mod interact;
 pub mod locate;
 pub mod proxy;

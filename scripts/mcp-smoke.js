@@ -126,6 +126,7 @@ function check(name, condition, detail) {
     "mcp_uc_configure_proxy",
     "mcp_uc_seed_session",
     "mcp_uc_list_solvers",
+    "mcp_uc_capture_page_evidence",
     "mcp_uc_export_telemetry",
     "mcp_uc_navigate",
     "mcp_uc_screenshot",
@@ -212,7 +213,7 @@ function check(name, condition, detail) {
     "captchax",
     "blazcaptcha",
     "auto-captcha-llm",
-    "autofill-aims",
+    "rea-extractor",
     "universal-captcha-detector",
   ]) {
     check(`solver ${slug} is in the catalogue`, slugs.includes(slug));
@@ -234,9 +235,14 @@ function check(name, condition, detail) {
     JSON.stringify(solverPayload.captcha_kinds.recaptcha)
   );
   check(
-    "the AIMS solver is scoped to its host",
-    solverPayload.solvers.find((solver) => solver.slug === "autofill-aims").host_patterns
-      .includes("aims.iith.ac.in")
+    "the REA extractor is local and unscoped",
+    solverPayload.solvers.find((solver) => solver.slug === "rea-extractor").host_patterns
+      .length === 0
+  );
+  check(
+    "site login is reported as uncovered by extensions",
+    solverPayload.uncovered_kinds.includes("site_login"),
+    JSON.stringify(solverPayload.uncovered_kinds)
   );
 
   // A read-only call that needs no browser.

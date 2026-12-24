@@ -461,9 +461,9 @@ megabytes. That is a cost decision for the operator, not a technical one.
 ### Credentials
 
 The runner profile rejects credential-shaped environment names, so
-`UC_CAPTCHA_API_KEY`, `UC_AI_API_KEY`, `UC_AIMS_PASSWORD` and friends cannot be
-set there. That leaves the extension resolvers that need no secrets —
-`raptor-turnstile`, `captcha-helper`, `captchax`, `blazcaptcha`,
+`UC_CAPTCHA_API_KEY`, `UC_AI_API_KEY` and friends cannot be set there. That
+leaves the extension resolvers that need no secrets — `raptor-turnstile`,
+`captcha-helper`, `captchax`, `blazcaptcha`, `rea-extractor`,
 `universal-captcha-detector` — plus the in-browser path.
 
 If you need the provider API path or the BYOK solver inside ARTEX, the key has to

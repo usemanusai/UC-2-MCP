@@ -26,6 +26,16 @@ dropped capabilities, and a 128 MB home tmpfs — all of which a browser engine 
 to be configured around. Both are handled, but a launch-flag-only design would
 have shipped broken on the first.
 
+One addition goes beyond the specification. `mcp_uc_locate_element` was specified
+as three tiers (explicit selector, heuristic corpus, DOM tree search), and those
+three are unchanged. A fourth tier asks the REA capture extension for its live
+selector map, which is what the page contains right now rather than what a static
+corpus or a post-hoc DOM snapshot can name. The map is kept warm in the
+background by the extension, so the tier is a cache read, and every answer
+carries the map's age and staleness instead of pretending to be current. The
+extension never fills a field: UC types credentials itself through
+`Input.insertText`.
+
 The tool names and input schemas from section 5 of the specification are
 implemented verbatim, with `session_id` added as an optional field on every tool
 that needs a browser.
