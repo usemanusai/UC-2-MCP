@@ -866,10 +866,21 @@ pub async fn resolve_challenge(
     note_call(&mut session);
 
     let session_id = session.id.clone();
-    let page_url = args
-        .page_url
-        .clone()
-        .or_else(|| Some(session.target_url.clone()));
+    // The launch URL is not the page the challenge is on: a session is
+    // navigated after launch, so the current document is what names the host a
+    // solver is scoped to. Falling back to the launch URL reported `about:blank`
+    // and scoped every solver to the host `about`.
+    let page_url = match args.page_url.clone() {
+        Some(url) => Some(url),
+        None => {
+            let current = session.cdp.current_url().await.unwrap_or_default();
+            Some(if current.is_empty() {
+                session.target_url.clone()
+            } else {
+                current
+            })
+        }
+    };
     let host = page_url.as_deref().and_then(host_of);
     let mut steps: Vec<Value> = Vec::new();
 
