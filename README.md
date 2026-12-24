@@ -78,6 +78,15 @@ A WAF managed challenge has no widget to click, so it clears on the browser's ow
 
 The text CAPTCHA never leaves the machine: the local OCR tier captures the image, runs an eleven-judge panel over it, confirms the reading with a second panel of different renderings, types the answer and submits.
 
+`mcp_uc_interact_human` on `/recaptcha`: the checkbox is clicked along a Bézier
+cursor path and the lab's reCAPTCHA v2 widget issues its token.
+
+![reCAPTCHA v2 solved](docs/assets/recaptcha.gif)
+
+The same click on `/hcaptcha`, with the solver extensions loaded in the profile:
+
+![hCaptcha solved](docs/assets/hcaptcha.gif)
+
 The lab, with the target pages these clips run against:
 
 ![The UC-2 test lab index](docs/assets/lab-index.png)
