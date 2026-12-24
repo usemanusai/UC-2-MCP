@@ -1,10 +1,13 @@
-//! Element location tools: the three-tier locator and the accessibility tree.
+//! Element location tools: the four-tier locator and the accessibility tree.
 //!
 //! Tier 1 resolves an explicit CSS selector across every frame. Tier 2 walks the
 //! 510-selector heuristic corpus in `uc-kernel`. Tier 3 extracts the DOM and
 //! scores candidate selectors by attribute stability, which is the deterministic
-//! stand-in for an LLM tree search. All three reuse `uc-browser`'s frame-aware
-//! resolver, so a match always carries the frame it lives in.
+//! stand-in for an LLM tree search. Tier 4 asks the REA extension for its live
+//! selector map, which is what the page contains right now rather than what a
+//! static corpus or a post-hoc DOM snapshot can name. All four reuse
+//! `uc-browser`'s frame-aware resolver, so a match always carries the frame it
+//! lives in.
 
 use std::time::Duration;
 
@@ -15,6 +18,7 @@ use serde_json::{json, Value};
 use uc_browser::discoverer::{best_selector, extract_dom, heuristic_score};
 use uc_browser::finder::find_field;
 use uc_browser::locators::{safe_find, verify_render_time, Located};
+use uc_browser::rea_bridge::{live_selectors, ReaFieldRole, ReaSelectorRecord};
 use uc_kernel::heuristics::{corpus_counts, FieldKind};
 
 use crate::error::{ToolResult, UcMcpError};
@@ -135,6 +139,27 @@ fn field_for(element_type: ElementType, explicit: Option<&str>) -> Option<FieldK
         ElementType::ActionButton => Some(FieldKind::Submit),
         ElementType::NavigationLink => Some(FieldKind::Next),
         ElementType::CustomElement => None,
+    }
+}
+
+/// The REA field role a request is asking for, when it names one.
+///
+/// Tier 4 asks the extension for the live map and then narrows it with this, so
+/// an `input_field` request never resolves to a submit button that happens to
+/// sort first.
+fn rea_role_for(element_type: ElementType, explicit: Option<&str>) -> Option<ReaFieldRole> {
+    if let Some(field) = explicit.map(str::trim).filter(|value| !value.is_empty()) {
+        return match field.to_ascii_lowercase().as_str() {
+            "password" => Some(ReaFieldRole::Password),
+            "email" | "username" | "user" | "login" => Some(ReaFieldRole::Username),
+            "submit" | "next" | "button" => Some(ReaFieldRole::Submit),
+            _ => None,
+        };
+    }
+    match element_type {
+        ElementType::InputField => Some(ReaFieldRole::Username),
+        ElementType::ActionButton => Some(ReaFieldRole::Submit),
+        ElementType::NavigationLink | ElementType::CustomElement => None,
     }
 }
 
@@ -307,17 +332,127 @@ pub async fn locate_element(state: &ServerState, args: LocateElementArgs) -> Too
                 "attempts": attempts,
             }))
         }
-        None => Ok(json!({
-            "session_id": session.id,
-            "tier": 3,
-            "tier_name": "dom_tree_search",
-            "resolved": false,
-            "element_type": element_type_name,
-            "dom_elements_examined": elements.len(),
-            "candidates_considered": candidates.len(),
-            "requested_frame_path": args.frame_path,
-            "attempts": attempts,
-        })),
+        None => {
+            // Tier 4: the REA extension's live selector map.
+            //
+            // Tiers 1-3 are static: a selector the caller wrote, a corpus, and a
+            // DOM snapshot scored after the fact. The live map is what the page
+            // actually contains right now, refreshed in the background by the
+            // extension, so it closes the loop on pages whose markup the other
+            // three tiers cannot name.
+            let wanted = rea_role_for(element_type, args.field.as_deref());
+            match live_selectors(&mut session.cdp, false).await {
+                Ok(snapshot) => {
+                    let mut considered = 0usize;
+                    let mut live_hit: Option<(String, ReaSelectorRecord)> = None;
+                    for record in &snapshot.selectors {
+                        if !record.visible {
+                            continue;
+                        }
+                        if let Some(role) = wanted {
+                            if record.role != role {
+                                continue;
+                            }
+                        }
+                        considered += 1;
+                        let selector = record.best_selector().to_string();
+                        if selector.is_empty() {
+                            continue;
+                        }
+                        if safe_find(
+                            &mut session.cdp,
+                            &selector,
+                            Duration::from_secs(2),
+                            element_type_name,
+                        )
+                        .await
+                        .is_ok()
+                        {
+                            live_hit = Some((selector, record.clone()));
+                            break;
+                        }
+                    }
+
+                    match live_hit {
+                        Some((selector, record)) => {
+                            let located = Located::main(selector.clone());
+                            let detail =
+                                describe(&mut session.cdp, &located, args.verify_render).await;
+                            Ok(json!({
+                                "session_id": session.id,
+                                "tier": 4,
+                                "tier_name": "rea_live_selectors",
+                                "resolved": true,
+                                "element_type": element_type_name,
+                                "field": wanted.map(|role| role.as_str()),
+                                "selector": selector,
+                                "selector_strategies": {
+                                    "canonical_css": record.canonical_css,
+                                    "aria": record.aria_selector,
+                                    "xpath": record.xpath,
+                                    "playwright": record.playwright_locator,
+                                    "text": record.text_selector,
+                                },
+                                "live_map": {
+                                    "url": snapshot.url,
+                                    "age_ms": snapshot.age_ms,
+                                    "stale": snapshot.stale,
+                                    "total_elements": snapshot.total_elements,
+                                    "unique_selectors": snapshot.unique_selectors,
+                                    "shadow_roots_pierced": snapshot.shadow_roots_pierced,
+                                    "iframes_pierced": snapshot.iframes_pierced,
+                                },
+                                "live_candidates_considered": considered,
+                                "requested_frame_path": args.frame_path,
+                                "detail": detail,
+                                "attempts": attempts,
+                            }))
+                        }
+                        None => {
+                            attempts.push(json!({
+                                "tier": 4,
+                                "tier_name": "rea_live_selectors",
+                                "field": wanted.map(|role| role.as_str()),
+                                "error": "no live selector matched",
+                                "live_candidates_considered": considered,
+                                "live_map_age_ms": snapshot.age_ms,
+                                "live_map_stale": snapshot.stale,
+                            }));
+                            Ok(json!({
+                                "session_id": session.id,
+                                "tier": 4,
+                                "tier_name": "rea_live_selectors",
+                                "resolved": false,
+                                "element_type": element_type_name,
+                                "dom_elements_examined": elements.len(),
+                                "candidates_considered": candidates.len(),
+                                "live_candidates_considered": considered,
+                                "requested_frame_path": args.frame_path,
+                                "attempts": attempts,
+                            }))
+                        }
+                    }
+                }
+                Err(error) => {
+                    attempts.push(json!({
+                        "tier": 4,
+                        "tier_name": "rea_live_selectors",
+                        "error": error.to_string(),
+                    }));
+                    Ok(json!({
+                        "session_id": session.id,
+                        "tier": 4,
+                        "tier_name": "rea_live_selectors",
+                        "resolved": false,
+                        "element_type": element_type_name,
+                        "dom_elements_examined": elements.len(),
+                        "candidates_considered": candidates.len(),
+                        "requested_frame_path": args.frame_path,
+                        "attempts": attempts,
+                    }))
+                }
+            }
+        }
     }
 }
 
@@ -396,6 +531,38 @@ pub async fn extract_accessibility_tree(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tier_four_narrows_by_the_requested_role() {
+        assert_eq!(
+            rea_role_for(ElementType::InputField, None),
+            Some(ReaFieldRole::Username)
+        );
+        assert_eq!(
+            rea_role_for(ElementType::ActionButton, None),
+            Some(ReaFieldRole::Submit)
+        );
+        assert_eq!(rea_role_for(ElementType::NavigationLink, None), None);
+        assert_eq!(rea_role_for(ElementType::CustomElement, None), None);
+
+        assert_eq!(
+            rea_role_for(ElementType::InputField, Some("password")),
+            Some(ReaFieldRole::Password)
+        );
+        assert_eq!(
+            rea_role_for(ElementType::InputField, Some("EMAIL")),
+            Some(ReaFieldRole::Username)
+        );
+        assert_eq!(
+            rea_role_for(ElementType::CustomElement, Some("submit")),
+            Some(ReaFieldRole::Submit)
+        );
+        assert_eq!(rea_role_for(ElementType::InputField, Some("unknown")), None);
+        assert_eq!(
+            rea_role_for(ElementType::InputField, Some("   ")),
+            Some(ReaFieldRole::Username)
+        );
+    }
 
     #[test]
     fn element_types_map_onto_corpus_roles() {

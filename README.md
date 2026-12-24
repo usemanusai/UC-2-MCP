@@ -22,7 +22,7 @@ Real Chrome, human-shaped input, patched fingerprints, and a challenge resolver 
 - **Real Chrome, not a headless shell.** Launches branded Chrome with stealth flags and an isolated profile, headless or headful under `Xvfb`.
 - **Fingerprint patches.** Rewrites `navigator`, WebGL, canvas and audio surfaces before the page's own scripts run.
 - **Human-shaped input.** Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling, drawn from a 200-personality catalogue.
-- **Element resolution that survives redesigns.** Explicit selector, then a 9,936-selector heuristic corpus, then DOM tree search.
+- **Element resolution that survives redesigns.** Explicit selector, then a 9,936-selector heuristic corpus, then DOM tree search, then the REA extension's live selector map.
 - **Challenges with a paper trail.** In-browser solving, a local CPU OCR tier for text CAPTCHAs, seven Chrome Web Store resolvers, a Claude OCR bridge, then provider APIs — each path reports its own outcome, and the outcome is read back from the page rather than taken from the solver's word.
 - **Egress control.** Proxy rotation, residential ASN validation, and a per-task recording proxy.
 - **Evidence.** PNG screenshots and a SQLite tool-call ledger, exportable as JSON or CSV.
@@ -98,7 +98,7 @@ The lab, with the target pages these clips run against:
 | **Real Chrome, not a headless shell** | Launches branded Chrome with stealth flags and an isolated profile, headless or headful under `Xvfb`. |
 | **Fingerprint patches** | Rewrites `navigator`, WebGL, canvas and audio surfaces before the page's own scripts run. |
 | **Human-shaped input** | Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling, drawn from a 200-personality catalogue. |
-| **Element resolution that survives redesigns** | Explicit selector, then a 9,936-selector heuristic corpus, then DOM tree search. |
+| **Element resolution that survives redesigns** | Explicit selector, then a 9,936-selector heuristic corpus, then DOM tree search, then the REA extension's live selector map. |
 | **Challenge handling with a paper trail** | In-browser solving, a local CPU OCR tier for text CAPTCHAs, seven Chrome Web Store resolvers, a Claude OCR bridge, then provider APIs — each path reports its own outcome. |
 | **Egress control** | Proxy rotation, residential ASN validation, and a per-task recording proxy. |
 | **Evidence** | PNG screenshots and a SQLite tool-call ledger, exportable as JSON or CSV. |
@@ -109,13 +109,14 @@ The lab, with the target pages these clips run against:
 | :--- | :--- |
 | `mcp_uc_browser_launch` | Starts Chrome with stealth flags, an isolated profile, and the egress proxy; attaches a CDP page session. |
 | `mcp_uc_browser_stealth` | Applies the navigator/WebGL/canvas/audio patches to the current document and every later one. |
-| `mcp_uc_locate_element` | Three-tier resolution: explicit selector, 9,936-selector corpus, DOM tree search. |
+| `mcp_uc_locate_element` | Four-tier resolution: explicit selector, 9,936-selector corpus, DOM tree search, REA live selector map. |
 | `mcp_uc_extract_accessibility_tree` | Returns the page's accessibility node graph. |
 | `mcp_uc_interact_human` | Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling. |
 | `mcp_uc_resolve_challenge` | In-browser solving, the local CPU OCR tier, the solver extensions, the Claude OCR bridge, then provider APIs. |
 | `mcp_uc_configure_proxy` | Loads and rotates proxies, validates residential ASN quality, reports the egress binding. |
 | `mcp_uc_seed_session` | Writes Chrome `Preferences`, downloads and installs solver packages, prepares an isolated profile. |
 | `mcp_uc_list_solvers` | Lists the solver extensions with their capabilities, host scopes, and required credentials. |
+| `mcp_uc_capture_page_evidence` | Asks the REA extension for the login form's six-strategy selectors and the passive anti-bot verdict, as one evidence record. `include_snapshot` adds the page's `innerHTML`/`outerHTML`, visible text, every form, storage key names, resource hosts, and a post-login verdict. |
 | `mcp_uc_export_telemetry` | Exports tool-call records and solver statistics as JSON or CSV. |
 | `mcp_uc_navigate` | Navigates and waits for `readyState === "complete"`. |
 | `mcp_uc_screenshot` | Captures a PNG inline or to disk for evidence binding. |
@@ -140,18 +141,26 @@ UC-2 ships a curated catalogue of seven Chrome Web Store resolvers
 | `captchax` | text | 24 | — |
 | `blazcaptcha` | text | 28 | — |
 | `auto-captcha-llm` | text, numeric | 32 | BYOK provider, key, model |
-| `autofill-aims` | AIMS site login | 36 | AIMS roll number, password |
+| `rea-extractor` | capture, detection | 36 | — (local unpacked) |
 | `universal-captcha-detector` | detection only | 40 | — |
 
-reCAPTCHA and hCaptcha have **no** extension in the catalogue; `mcp_uc_list_solvers`
-reports them under `uncovered_kinds`. That is a catalogue gap, not a server
-limit: pass any unpacked reCAPTCHA or hCaptcha extension in `solver_dirs` and
-`mcp_uc_resolve_challenge` drives it, reporting `"operator_supplied": true` with
-`"solver": null` so the result never claims a catalogue solver did the work.
+reCAPTCHA, hCaptcha and site-specific login autofill have **no** extension in
+the catalogue; `mcp_uc_list_solvers` reports them under `uncovered_kinds`. That
+is a catalogue gap, not a server limit: pass any unpacked reCAPTCHA or hCaptcha
+extension in `solver_dirs` and `mcp_uc_resolve_challenge` drives it, reporting
+`"operator_supplied": true` with `"solver": null` so the result never claims a
+catalogue solver did the work. UC fills login forms itself through CDP
+`Input.insertText`, so no extension is needed for that.
 
-Credentials come from the environment (`UC_AI_PROVIDER`, `UC_AI_API_KEY`,
-`UC_AIMS_USERNAME`, ...) or from the `solver_secrets` argument, which overrides
-the environment per call.
+`rea-extractor` is the local REA capture suite (v4.3.0)
+(`%USERPROFILE%\.mcp\rea-chrome-extension`, override with
+`UC_REA_EXTENSION_DIR`). It has no store package: `mcp_uc_seed_session` loads
+the directory in place, and its `chrome.storage.local` document carries the
+target host and path (`ucTargetHost`, `ucTargetPath`) so the capture run is
+scoped to the page under validation.
+
+Credentials come from the environment (`UC_AI_PROVIDER`, `UC_AI_API_KEY`, ...)
+or from the `solver_secrets` argument, which overrides the environment per call.
 
 **Loading extensions on modern Chrome.** Branded Chrome 137 and later ignore
 `--load-extension`, and the `--disable-features=DisableLoadExtensionCommandLineSwitch`

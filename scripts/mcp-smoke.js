@@ -114,7 +114,7 @@ function check(name, condition, detail) {
   const list = await send("tools/list", {});
   const tools = list.result.tools;
   check("tools/list returns tools", Array.isArray(tools) && tools.length > 0);
-  check("fourteen tools are registered", tools.length === 14, `got ${tools.length}`);
+  check("fifteen tools are registered", tools.length === 15, `got ${tools.length}`);
 
   const expected = [
     "mcp_uc_browser_launch",
@@ -126,6 +126,7 @@ function check(name, condition, detail) {
     "mcp_uc_configure_proxy",
     "mcp_uc_seed_session",
     "mcp_uc_list_solvers",
+    "mcp_uc_capture_page_evidence",
     "mcp_uc_export_telemetry",
     "mcp_uc_navigate",
     "mcp_uc_screenshot",
@@ -150,8 +151,7 @@ function check(name, condition, detail) {
     "launch schema requires target_url",
     Array.isArray(launchSchema.required) && launchSchema.required.includes("target_url"),
     JSON.stringify(launchSchema.required)
-  );
-  check(
+  );  check(
     "launch schema defaults debug_port to 9222",
     launchSchema.properties.debug_port &&
       launchSchema.properties.debug_port.default === 9222,
@@ -178,6 +178,31 @@ function check(name, condition, detail) {
     JSON.stringify(interactSchema.properties.action.enum) ===
       JSON.stringify(["click", "type", "scroll"]),
     JSON.stringify(interactSchema.properties.action.enum)
+  );
+
+  const evidenceSchema = tools.find(
+    (tool) => tool.name === "mcp_uc_capture_page_evidence"
+  ).inputSchema;
+  check(
+    "evidence schema offers the page snapshot",
+    Boolean(evidenceSchema.properties.include_snapshot) &&
+      evidenceSchema.properties.include_snapshot.default === false,
+    JSON.stringify(evidenceSchema.properties.include_snapshot)
+  );
+  check(
+    "evidence schema bounds the returned HTML",
+    evidenceSchema.properties.max_html_bytes &&
+      evidenceSchema.properties.max_html_bytes.default === 512000,
+    JSON.stringify(evidenceSchema.properties.max_html_bytes)
+  );
+  check(
+    "evidence schema keeps the HTML and text on by default",
+    evidenceSchema.properties.include_html.default === true &&
+      evidenceSchema.properties.include_text.default === true,
+    JSON.stringify([
+      evidenceSchema.properties.include_html.default,
+      evidenceSchema.properties.include_text.default
+    ])
   );
 
   const challengeSchema = tools.find(
@@ -212,7 +237,7 @@ function check(name, condition, detail) {
     "captchax",
     "blazcaptcha",
     "auto-captcha-llm",
-    "autofill-aims",
+    "rea-extractor",
     "universal-captcha-detector",
   ]) {
     check(`solver ${slug} is in the catalogue`, slugs.includes(slug));
@@ -234,9 +259,14 @@ function check(name, condition, detail) {
     JSON.stringify(solverPayload.captcha_kinds.recaptcha)
   );
   check(
-    "the AIMS solver is scoped to its host",
-    solverPayload.solvers.find((solver) => solver.slug === "autofill-aims").host_patterns
-      .includes("aims.iith.ac.in")
+    "the REA extractor is local and unscoped",
+    solverPayload.solvers.find((solver) => solver.slug === "rea-extractor").host_patterns
+      .length === 0
+  );
+  check(
+    "site login is reported as uncovered by extensions",
+    solverPayload.uncovered_kinds.includes("site_login"),
+    JSON.stringify(solverPayload.uncovered_kinds)
   );
 
   // A read-only call that needs no browser.

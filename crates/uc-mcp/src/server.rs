@@ -15,6 +15,7 @@ use serde_json::Value;
 use crate::error::ToolResult;
 use crate::state::ServerState;
 use crate::tools::challenge::{self, ResolveChallengeArgs};
+use crate::tools::evidence::{self, CapturePageEvidenceArgs};
 use crate::tools::interact::{self, InteractHumanArgs};
 use crate::tools::locate::{self, AccessibilityTreeArgs, LocateElementArgs};
 use crate::tools::proxy::{self, ConfigureProxyArgs};
@@ -240,6 +241,23 @@ impl UcMcpServer {
             "mcp_uc_list_solvers",
             None,
             solvers::list_solvers(&self.state, args),
+        )
+        .await
+    }
+
+    #[tool(
+        name = "mcp_uc_capture_page_evidence",
+        description = "Asks the REA capture extension for the current page's login-form selectors (six strategies per field) and its passive anti-bot verdict, returning both as one evidence record. Set include_snapshot to also get the page's innerHTML and outerHTML, its visible text, every form, storage key names, resource hosts, and an honest post-login read. Never fills a field and never reads a cookie or storage value."
+    )]
+    async fn capture_page_evidence(
+        &self,
+        Parameters(args): Parameters<CapturePageEvidenceArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let session = args.session_id.clone();
+        self.dispatch(
+            "mcp_uc_capture_page_evidence",
+            session,
+            evidence::capture_page_evidence(&self.state, args),
         )
         .await
     }

@@ -127,7 +127,6 @@ pub async fn list_solvers(_state: &ServerState, args: ListSolversArgs) -> ToolRe
         "secrets_from_env": {
             "byok_configured": secrets.byok.is_some(),
             "byok_chain_length": secrets.byok_chain.len(),
-            "aims_configured": secrets.aims_username.is_some() && secrets.aims_password.is_some(),
         },
     }))
 }
@@ -207,6 +206,34 @@ async fn install_one(
                 error: Some("not in the UC-2 solver catalogue".to_string()),
             };
         };
+
+        // A local extension is already unpacked on this machine: load it in
+        // place instead of downloading and unpacking a store package.
+        if let Some(directory) = solver.resolved_local_path() {
+            if !directory.join("manifest.json").is_file() {
+                return SolverInstall {
+                    slug: slug.clone(),
+                    installed: false,
+                    directory: None,
+                    crx_path: None,
+                    patched: "skipped",
+                    force_on: "skipped",
+                    error: Some(format!(
+                        "local extension directory {} has no manifest.json",
+                        directory.display()
+                    )),
+                };
+            }
+            return SolverInstall {
+                slug,
+                installed: true,
+                directory: Some(directory),
+                crx_path: None,
+                patched: "skipped",
+                force_on: "skipped",
+                error: None,
+            };
+        }
 
         let crx_path = match download_solver_crx(solver, &cache_dir, timeout) {
             Ok(path) => path,
@@ -337,7 +364,10 @@ mod tests {
                 uncovered.push(kind.as_str());
             }
         }
-        assert_eq!(uncovered, vec!["recaptcha", "hcaptcha"]);
+        // Site login has no catalogue extension: UC fills login forms itself
+        // through CDP `Input.insertText`, so the gap is reported, not papered
+        // over with an extension that cannot fill a field.
+        assert_eq!(uncovered, vec!["recaptcha", "hcaptcha", "site_login"]);
     }
 
     #[test]
@@ -360,9 +390,19 @@ mod tests {
     }
 
     #[test]
-    fn the_aims_solver_is_scoped_to_its_host() {
-        assert!(select_solver(CaptchaKind::SiteLogin, Some("aims.iith.ac.in"), None).is_some());
+    fn site_login_has_no_catalogue_solver() {
+        assert!(select_solver(CaptchaKind::SiteLogin, Some("login.example.edu"), None).is_none());
         assert!(select_solver(CaptchaKind::SiteLogin, Some("example.com"), None).is_none());
+    }
+
+    #[test]
+    fn the_rea_extractor_is_local_and_capture_only() {
+        let solver = solver_by_slug("rea-extractor").unwrap();
+        assert!(solver.is_local());
+        assert!(solver.resolved_local_path().is_some());
+        assert!(select_solver(CaptchaKind::Recaptcha, None, Some("rea-extractor")).is_none());
+        let documents = storage_for(solver, &SolverSecrets::default(), Some("login.example.edu"));
+        assert_eq!(documents[0].values["ucTargetHost"], "login.example.edu");
     }
 
     #[test]
