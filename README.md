@@ -115,7 +115,7 @@ The lab, with the target pages these clips run against:
 | `mcp_uc_resolve_challenge` | In-browser solving, the local CPU OCR tier, the solver extensions, the Claude OCR bridge, then provider APIs. |
 | `mcp_uc_configure_proxy` | Loads and rotates proxies, validates residential ASN quality, reports the egress binding. |
 | `mcp_uc_seed_session` | Writes Chrome `Preferences`, downloads and installs solver packages, prepares an isolated profile. |
-| `mcp_uc_list_solvers` | Lists the solver extensions with their capabilities, host scopes, and required credentials. |
+| `mcp_uc_list_solvers` | Lists the solver extensions with their capabilities, host scopes, and required credentials. Merges the external registry over the built-in catalogue once per process and reports whether that succeeded. |
 | `mcp_uc_capture_page_evidence` | Asks the REA extension for the login form's six-strategy selectors and the passive anti-bot verdict, as one evidence record. `include_snapshot` adds the page's `innerHTML`/`outerHTML`, visible text, every form, storage key names, resource hosts, and a post-login verdict. |
 | `mcp_uc_export_telemetry` | Exports tool-call records and solver statistics as JSON or CSV. |
 | `mcp_uc_navigate` | Navigates and waits for `readyState === "complete"`. |
@@ -152,7 +152,16 @@ extension in `solver_dirs` and `mcp_uc_resolve_challenge` drives it, reporting
 catalogue solver did the work. UC fills login forms itself through CDP
 `Input.insertText`, so no extension is needed for that.
 
-`rea-extractor` is the local REA capture suite (v4.3.0)
+The catalogue is not only what this build compiled in. `mcp_uc_list_solvers`
+merges the index published by
+[uc-solver-registry](https://github.com/usemanusai/uc-solver-registry) over the
+built-in records, so an extension can be added, updated, or removed by a pull
+request there. `UC_SOLVER_REGISTRY` names the index (an HTTPS URL or a path) and
+`UC_SOLVER_REGISTRY_OFFLINE=1` skips the network. A registry that cannot be
+reached is reported in the answer under `registry.error` and the built-in
+catalogue is used — a network failure never fails the call.
+
+`rea-extractor` is the local REA capture suite (v4.4.0)
 (`%USERPROFILE%\.mcp\rea-chrome-extension`, override with
 `UC_REA_EXTENSION_DIR`). It has no store package: `mcp_uc_seed_session` loads
 the directory in place, and its `chrome.storage.local` document carries the
