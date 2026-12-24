@@ -54,12 +54,14 @@ inside a real task.
 
 ## Pre-release checks that CI does not cover
 
-CI runs the unit tests, the MCP conformance smoke test, and a headless browser
-end-to-end pass. It does not exercise:
+CI runs the unit tests, the MCP conformance smoke test, a headless browser
+end-to-end pass, and the solver-extension end-to-end pass (which downloads the
+Raptor Turnstile and Captcha Helper packages from the Chrome Web Store). It does
+not exercise:
 
 - a real ARTEX task container (the bridge, the egress proxy, the read-only
   rootfs),
-- the solver extensions against a live CAPTCHA,
+- the solver extensions against a live CAPTCHA on a target site,
 - a Cloudflare managed challenge, which needs a headful browser.
 
 Run those against the test lab before tagging a release that touches the

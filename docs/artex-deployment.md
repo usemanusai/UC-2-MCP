@@ -191,7 +191,7 @@ startup, preserving any entries already there.
 
 ### Solver extensions
 
-The eight Chrome Web Store resolvers are the solving path. `mcp_uc_seed_session`
+The seven Chrome Web Store resolvers are the solving path. `mcp_uc_seed_session`
 with `solver_slugs` downloads each CRX from the Chrome Web Store, unpacks it,
 injects the force-on settings and pins it in the profile; `mcp_uc_browser_launch`
 loads the unpacked directories; `mcp_uc_resolve_challenge` with
@@ -222,9 +222,29 @@ www.gstatic.com             reCAPTCHA assets
 js.hcaptcha.com             hCaptcha
 ```
 
-Give the extension path room. On the 2-CPU container cap the reCAPTCHA model
-needs more than the 90-second default: `extension_timeout_secs: 180` solved
-reCAPTCHA, and Turnstile cleared inside 120 seconds.
+Give the extension path room. On the 2-CPU container cap a solver can need more
+than the 90-second default: `extension_timeout_secs: 180` cleared Turnstile
+inside 120 seconds.
+
+### Local OCR tier
+
+Text CAPTCHAs are read on the CPU before any paid path is tried. The tier is a
+Python child process (`python -m ai_captcha.ocr_cli --stdin --json`) that reads
+the captured image, runs an eleven-judge panel over it, confirms the reading
+with a second panel of different renderings, and returns the text.
+
+The image ships it only when built with `--build-arg UC_OCR_DEPS=1`, which adds
+`rapidocr` and `onnxruntime` to `/opt/uc-ocr/venv` (a few hundred megabytes).
+Without them the tier returns no reading and the switchboard moves on, so the
+integration is inert rather than broken.
+
+```sh
+docker build --build-arg UC_OCR_DEPS=1 -t artex-mcp-uc:local .
+```
+
+`mcp_uc_resolve_challenge` runs the tier before the solver extensions in
+`resolution: "auto"`, and `resolution: "ocr"` forces it. The step reports
+`verified: false` because a text CAPTCHA has no token to read back.
 
 ### Vision fallback for image grids
 
@@ -244,13 +264,15 @@ challenges, Turnstile, or reCAPTCHA v3 — those show no puzzle, so there is
 nothing to classify and the skill says so instead of burning attempts. The
 blocker there is the egress ASN, which is the subject of the section above.
 
-### hCaptcha
+### hCaptcha and reCAPTCHA
 
-No extension in the UC-2 catalogue declares the hCaptcha capability, so
-`mcp_uc_list_solvers` reports `hcaptcha` under `uncovered_kinds` and
+No extension in the UC-2 catalogue declares the hCaptcha or reCAPTCHA
+capability, so `mcp_uc_list_solvers` reports both under `uncovered_kinds` and
 `mcp_uc_resolve_challenge` cannot pick one by family. That is a catalogue gap,
-not a server limitation: an operator can supply any unpacked hCaptcha extension
-and the server drives it.
+not a server limitation: an operator can supply any unpacked hCaptcha or
+reCAPTCHA extension and the server drives it. The Raptor reCAPTCHA package was
+removed from the catalogue because it loads and receives its settings but never
+produces a token.
 
 ```jsonc
 // 1. Unpack the extension into the task workspace, then:
@@ -441,8 +463,8 @@ megabytes. That is a cost decision for the operator, not a technical one.
 The runner profile rejects credential-shaped environment names, so
 `UC_CAPTCHA_API_KEY`, `UC_AI_API_KEY`, `UC_AIMS_PASSWORD` and friends cannot be
 set there. That leaves the extension resolvers that need no secrets —
-`raptor-recaptcha`, `raptor-turnstile`, `captcha-helper`, `captchax`,
-`blazcaptcha`, `universal-captcha-detector` — plus the in-browser path.
+`raptor-turnstile`, `captcha-helper`, `captchax`, `blazcaptcha`,
+`universal-captcha-detector` — plus the in-browser path.
 
 If you need the provider API path or the BYOK solver inside ARTEX, the key has to
 reach the process another way: bake it into an image layer you control, or mount
@@ -479,10 +501,9 @@ out of memory or PIDs.
 
 ## 7. What is not covered here
 
-- **The image has not been built or run.** Docker was unavailable on the machine
-  where this was written, so the Dockerfile follows ARTEX's documented
-  requirements but its first build is unverified.
-- **No live CAPTCHA was solved** through this deployment. The extension
-  activation path is verified locally; solving against a real challenge is not.
 - **Kubernetes is not supported** by ARTEX's task-scoped MCP runtime; it returns
   an explicit error.
+- **The managed-challenge and Turnstile results depend on egress.** From a
+  datacenter ASN the lab's `/challenge` never clears; the extension and OCR
+  paths were verified against the lab from a host with direct egress, not from
+  inside an ARTEX task container.
