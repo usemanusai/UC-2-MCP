@@ -17,6 +17,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # Full 40-character SHA: actions/checkout fetches by ref, and a short SHA is
+  # not a fetchable ref.
+  ARTEX_RAVERSE_REF: 56eac7135be7afc900ffcc8db23a4220f2092b27
 
 jobs:
   check:
@@ -125,7 +128,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: usemanusai/ARTEX-RAVERSE
-          ref: 56eac71
+          ref: ${{ env.ARTEX_RAVERSE_REF }}
           path: .artex-base
 
       - uses: docker/setup-buildx-action@v3

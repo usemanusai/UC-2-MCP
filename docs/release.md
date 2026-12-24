@@ -48,7 +48,8 @@ a compatibility change:
 
 1. Build and test against the new commit locally (`docs/artex-deployment.md`,
    section 1).
-2. Update `ARTEX_RAVERSE_REF`.
+2. Update `ARTEX_RAVERSE_REF` to the full 40-character commit SHA; a short SHA
+   is not a fetchable ref for `actions/checkout`.
 3. Note the bump in the release notes.
 
 ## Verifying a published image

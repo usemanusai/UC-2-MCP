@@ -27,7 +27,9 @@ env:
   RUST_BACKTRACE: 1
   # Pinned ARTEX-RAVERSE commit that supplies the MCP runtime base image.
   # Bump deliberately: the base carries the bridge protocol the server speaks.
-  ARTEX_RAVERSE_REF: 56eac71
+  # Use the full 40-character SHA: actions/checkout fetches by ref, and a short
+  # SHA is not a fetchable ref.
+  ARTEX_RAVERSE_REF: 56eac7135be7afc900ffcc8db23a4220f2092b27
 
 jobs:
   verify:
