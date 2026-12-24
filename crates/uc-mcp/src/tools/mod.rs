@@ -73,8 +73,9 @@ pub async fn finish_call(
             Ok(json_result(value))
         }
         Err(error) => {
+            let message = redacted_error(&error);
             let mut detail = serde_json::json!({
-                "error": error.to_string(),
+                "error": message,
                 "caller_error": error.is_caller_error(),
             });
             crate::redact::redact_value(&mut detail);
@@ -86,16 +87,21 @@ pub async fn finish_call(
                 tool,
                 session = %session,
                 duration_ms,
-                error = %error,
+                error = %message,
                 "tool call failed"
             );
             if error.is_caller_error() {
-                Err(error.into_error_data())
+                Err(ErrorData::invalid_params(message, None))
             } else {
-                Ok(error_result(error.to_string()))
+                Ok(error_result(message))
             }
         }
     }
+}
+
+/// Error text with proxy credentials removed before it reaches logs or callers.
+fn redacted_error(error: &crate::error::UcMcpError) -> String {
+    crate::redact::redact_text(&error.to_string())
 }
 
 /// Render a `serde_json::Value` from any serialisable payload.
@@ -119,6 +125,16 @@ mod tests {
             .text
             .clone();
         assert!(text.contains("\"ok\": true"));
+    }
+
+    #[test]
+    fn error_text_is_redacted_before_it_reaches_callers() {
+        let error = crate::error::UcMcpError::InvalidArgument(
+            "proxy http://user:pass@proxy.example:8080 failed".to_string(),
+        );
+        let message = redacted_error(&error);
+        assert!(message.contains("http://<REDACTED>@proxy.example:8080"));
+        assert!(!message.contains("user:pass"));
     }
 
     #[test]

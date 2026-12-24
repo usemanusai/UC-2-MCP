@@ -6,3 +6,5 @@
 *.sqlite-wal
 .DS_Store
 .playwright-mcp/
+__pycache__/
+*.pyc

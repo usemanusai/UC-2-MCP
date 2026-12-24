@@ -106,6 +106,50 @@ pub struct SessionSummary {
     pub calls: u64,
 }
 
+/// Validate a caller-supplied session id.
+///
+/// The id becomes a directory name under the profile root, so it must be a
+/// single safe path component rather than an arbitrary string.
+pub fn validate_session_id(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("session_id must not be empty".to_string());
+    }
+    if trimmed.len() > 64 {
+        return Err("session_id must be at most 64 characters".to_string());
+    }
+    if trimmed == "." || trimmed == ".." {
+        return Err("session_id must not be '.' or '..'".to_string());
+    }
+    if !trimmed
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+    {
+        return Err(
+            "session_id may contain only ASCII letters, digits, '-', '_', and '.'".to_string(),
+        );
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Validate a Chrome profile directory name inside a user-data directory.
+pub fn validate_profile_directory(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("profile_directory must not be empty".to_string());
+    }
+    if trimmed == "." || trimmed == ".." {
+        return Err("profile_directory must not be '.' or '..'".to_string());
+    }
+    if trimmed.contains(['/', '\\', '\0']) {
+        return Err("profile_directory must be a single directory name".to_string());
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("profile_directory must not contain control characters".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
 /// Shared handle to one session.
 pub type SessionHandle = Arc<Mutex<BrowserSession>>;
 
@@ -141,11 +185,21 @@ impl SessionRegistry {
         self.sessions.read().await.is_empty()
     }
 
-    /// Register a session, refusing when the ceiling is reached.
+    /// Whether a session with this id is already registered.
+    pub async fn contains(&self, id: &str) -> bool {
+        self.sessions.read().await.contains_key(id)
+    }
+
+    /// Register a session, refusing duplicates and when the ceiling is reached.
     pub async fn insert(&self, session: BrowserSession) -> ToolResult<SessionHandle> {
         let id = session.id.clone();
         let handle = Arc::new(Mutex::new(session));
         let mut sessions = self.sessions.write().await;
+        if sessions.contains_key(&id) {
+            return Err(UcMcpError::InvalidArgument(format!(
+                "session id '{id}' is already registered"
+            )));
+        }
         if sessions.len() >= self.max_sessions {
             return Err(UcMcpError::SessionLimit {
                 limit: self.max_sessions,
@@ -236,6 +290,32 @@ mod tests {
             Err(UcMcpError::NoSession) => {}
             Err(other) => panic!("expected NoSession, got {other}"),
             Ok(_) => panic!("expected NoSession, got a session handle"),
+        }
+    }
+
+    #[test]
+    fn session_ids_must_be_single_safe_path_components() {
+        assert_eq!(validate_session_id(" uc-abc_1.2 ").unwrap(), "uc-abc_1.2");
+        for bad in [
+            "",
+            "  ",
+            ".",
+            "..",
+            "../escape",
+            "a/b",
+            "a\\b",
+            "a b",
+            "a\0b",
+        ] {
+            assert!(validate_session_id(bad).is_err(), "accepted {bad:?}");
+        }
+    }
+
+    #[test]
+    fn profile_directories_must_be_single_safe_names() {
+        assert_eq!(validate_profile_directory(" Default ").unwrap(), "Default");
+        for bad in ["", "  ", ".", "..", "a/b", "a\\b", "a\0b", "a\nb"] {
+            assert!(validate_profile_directory(bad).is_err(), "accepted {bad:?}");
         }
     }
 

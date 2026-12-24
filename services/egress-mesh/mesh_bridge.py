@@ -224,7 +224,9 @@ def probe_socks_reach(candidate: Candidate, target: str, timeout: float) -> bool
 
 def probe_cloudflare(candidate: Candidate, probe_script: str, target: str) -> bool:
     """Ask the browser probe whether this egress clears Cloudflare."""
+    candidate.clears_cloudflare = False
     if not probe_script or not os.path.isfile(probe_script):
+        candidate.last_error = "probe script is missing"
         return False
     try:
         completed = subprocess.run(
@@ -244,8 +246,11 @@ def probe_cloudflare(candidate: Candidate, probe_script: str, target: str) -> bo
     try:
         cleared = json.loads(match.group(1))
     except json.JSONDecodeError:
+        candidate.last_error = "probe verdict was not valid JSON"
         return False
-    return candidate.url in cleared
+    candidate.clears_cloudflare = candidate.url in cleared
+    candidate.last_error = "" if candidate.clears_cloudflare else "Cloudflare did not clear"
+    return candidate.clears_cloudflare
 
 
 def sweep(state: State, args: argparse.Namespace) -> None:

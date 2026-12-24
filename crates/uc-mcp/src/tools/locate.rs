@@ -163,6 +163,51 @@ fn rea_role_for(element_type: ElementType, explicit: Option<&str>) -> Option<Rea
     }
 }
 
+/// Evaluate a script in the frame an element lives in, or the main document.
+async fn evaluate_in_frame(
+    session: &mut uc_browser::CdpSession,
+    frame: Option<&uc_browser::locators::FramePath>,
+    script: &str,
+) -> Result<Value, String> {
+    let Some(frame) = frame else {
+        return session
+            .evaluate(script, false)
+            .await
+            .map_err(|error| error.to_string());
+    };
+    let world = session
+        .call(
+            "Page.createIsolatedWorld",
+            json!({"frameId": frame.frame_id, "worldName": "uc-mcp"}),
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    let context_id = world
+        .get("executionContextId")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| "Page.createIsolatedWorld returned no context".to_string())?;
+    let response = session
+        .call(
+            "Runtime.evaluate",
+            json!({
+                "expression": script,
+                "contextId": context_id,
+                "returnByValue": true,
+                "awaitPromise": true,
+            }),
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    if response.get("exceptionDetails").is_some() {
+        return Err("evaluation threw in frame".to_string());
+    }
+    Ok(response
+        .get("result")
+        .and_then(|result| result.get("value"))
+        .cloned()
+        .unwrap_or(Value::Null))
+}
+
 /// Describe a resolved element.
 async fn describe(
     session: &mut uc_browser::CdpSession,
@@ -187,7 +232,9 @@ async fn describe(
            rect: {{ x: rect.x, y: rect.y, width: rect.width, height: rect.height }} \
          }}; }})()"
     );
-    let element = session.evaluate(&script, false).await.ok();
+    let element = evaluate_in_frame(session, located.frame.as_ref(), &script)
+        .await
+        .ok();
 
     let verdict = if verify_render {
         let verdict = verify_render_time(session, located, "element").await;

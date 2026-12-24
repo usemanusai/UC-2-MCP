@@ -45,6 +45,9 @@ jobs:
       - name: Unit tests
         run: cargo test --workspace
 
+      - name: Egress bridge tests
+        run: python3 -m unittest discover -s services/egress-mesh -p 'test_*.py'
+
   conformance:
     name: MCP conformance
     runs-on: ubuntu-latest

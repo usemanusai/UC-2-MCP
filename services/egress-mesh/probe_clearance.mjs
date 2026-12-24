@@ -154,9 +154,18 @@ function runOne(candidate) {
       try {
         child.stdin.end();
       } catch {}
-      try {
-        child.kill("SIGKILL");
-      } catch {}
+      if (child.exitCode === null && child.signalCode === null) {
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+        await new Promise((done) => {
+          const timer = setTimeout(done, 5000);
+          child.once("exit", () => {
+            clearTimeout(timer);
+            done();
+          });
+        });
+      }
       resolve(result);
     })();
   });

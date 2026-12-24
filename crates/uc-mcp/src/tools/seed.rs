@@ -75,14 +75,8 @@ pub async fn seed_session(state: &ServerState, args: SeedSessionArgs) -> ToolRes
             "profile_path must not be empty".to_string(),
         ));
     }
-    if args.profile_directory.contains('/')
-        || args.profile_directory.contains('\\')
-        || args.profile_directory.contains("..")
-    {
-        return Err(UcMcpError::InvalidArgument(
-            "profile_directory must be a single directory name".to_string(),
-        ));
-    }
+    let profile_directory = crate::session::validate_profile_directory(&args.profile_directory)
+        .map_err(UcMcpError::InvalidArgument)?;
 
     let profile_dir = PathBuf::from(&args.profile_path);
     ensure_dir(&profile_dir)?;
@@ -158,8 +152,7 @@ pub async fn seed_session(state: &ServerState, args: SeedSessionArgs) -> ToolRes
         editor.seed()?;
     }
 
-    let report =
-        seed_profile_for_extensions(&profile_dir, &args.profile_directory, &extension_dirs)?;
+    let report = seed_profile_for_extensions(&profile_dir, &profile_directory, &extension_dirs)?;
 
     let ids = collect_extension_ids(&extension_dirs);
     let pinned = if args.pin_extensions {
@@ -177,7 +170,7 @@ pub async fn seed_session(state: &ServerState, args: SeedSessionArgs) -> ToolRes
         "profile_dir": report.profile_dir.display().to_string(),
         "prefs_path": report.prefs_path.display().to_string(),
         "prefs_written": report.prefs_written,
-        "profile_directory": args.profile_directory,
+        "profile_directory": profile_directory,
         "extension_dirs": extension_dirs
             .iter()
             .map(|dir| dir.display().to_string())
@@ -234,6 +227,28 @@ mod tests {
         assert!(profile.join("Default").join("Preferences").is_file());
         assert_eq!(value["unknown_solvers"][0], "does-not-exist");
         assert_eq!(value["catalogue_size"], 7);
+    }
+
+    #[tokio::test]
+    async fn an_empty_or_dot_profile_directory_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_in(dir.path()).await;
+        for bad in ["", ".", "..", "a/b"] {
+            let args = SeedSessionArgs {
+                profile_path: dir.path().join("profile").display().to_string(),
+                profile_directory: bad.to_string(),
+                extension_dirs: Vec::new(),
+                solver_slugs: Vec::new(),
+                project_root: None,
+                pin_extensions: true,
+                reset_preferences: true,
+                install_solvers: false,
+                solver_cache_dir: None,
+                download_timeout_secs: 5,
+            };
+            let error = seed_session(&state, args).await.unwrap_err();
+            assert!(error.is_caller_error(), "accepted {bad:?}");
+        }
     }
 
     #[tokio::test]

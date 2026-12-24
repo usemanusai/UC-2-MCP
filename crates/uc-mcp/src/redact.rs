@@ -7,7 +7,7 @@
 use serde_json::Value;
 
 /// Keys whose values are always secret.
-const SENSITIVE_KEYS: [&str; 10] = [
+const SENSITIVE_KEYS: [&str; 12] = [
     "api_key",
     "apikey",
     "password",
@@ -17,26 +17,121 @@ const SENSITIVE_KEYS: [&str; 10] = [
     "auth_token",
     "access_token",
     "refresh_token",
+    "token",
+    "private_key",
     "solution",
 ];
 
 /// Replace the userinfo in a proxy URL with `<REDACTED>`.
+///
+/// Only actual proxy-shaped values are touched: a URL with a scheme whose
+/// authority carries userinfo, or a schemeless `user:pass@host:port` entry.
+/// An email address, an `@` in a URL path, or leading/trailing whitespace is
+/// left exactly as it was, because this runs over every string in a tool
+/// result, including page text and HTML.
 pub fn redact_url(value: &str) -> String {
     let trimmed = value.trim();
+    let redacted = redact_trimmed(trimmed);
+    if redacted == trimmed {
+        value.to_string()
+    } else {
+        redacted
+    }
+}
+
+fn redact_trimmed(trimmed: &str) -> String {
     if let Some(scheme_end) = trimmed.find("://") {
         let (scheme, rest) = trimmed.split_at(scheme_end + 3);
-        if let Some(at) = rest.find('@') {
+        let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let authority = &rest[..authority_end];
+        if let Some(at) = authority.rfind('@') {
             return format!("{scheme}<REDACTED>@{}", &rest[at + 1..]);
         }
         return trimmed.to_string();
     }
-    if let Some(at) = trimmed.find('@') {
-        let host = &trimmed[at + 1..];
-        if !host.is_empty() && !trimmed[..at].contains('/') {
-            return format!("<REDACTED>@{host}");
+    if uc_core::proxy::validate_proxy(trimmed).is_some() {
+        if let Some(at) = trimmed.rfind('@') {
+            return format!("<REDACTED>@{}", &trimmed[at + 1..]);
         }
     }
     trimmed.to_string()
+}
+
+/// Redact credentials inside free-form text, leaving everything else intact.
+///
+/// Error messages and page text can contain a proxy URL surrounded by prose.
+/// This scans for `scheme://` URLs and schemeless `user:pass@host:port` tokens
+/// without touching email addresses, `@` in URL paths, or whitespace.
+pub fn redact_text(value: &str) -> String {
+    let mut output = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(index) = rest.find("://") {
+        let scheme_start = rest[..index]
+            .rfind(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.')))
+            .map(|position| position + 1)
+            .unwrap_or(0);
+        output.push_str(&rest[..scheme_start]);
+        let after = &rest[index + 3..];
+        let authority_end = after
+            .find(|ch: char| {
+                matches!(
+                    ch,
+                    '/' | '?'
+                        | '#'
+                        | ' '
+                        | '\t'
+                        | '\r'
+                        | '\n'
+                        | '"'
+                        | '\''
+                        | '<'
+                        | '>'
+                        | ')'
+                        | ']'
+                        | '}'
+                        | ','
+                )
+            })
+            .unwrap_or(after.len());
+        let authority = &after[..authority_end];
+        if let Some(at) = authority.rfind('@') {
+            output.push_str(&rest[scheme_start..index + 3]);
+            output.push_str("<REDACTED>@");
+            output.push_str(&authority[at + 1..]);
+            rest = &after[authority_end..];
+        } else {
+            output.push_str(&rest[scheme_start..index + 3 + authority_end]);
+            rest = &after[authority_end..];
+        }
+    }
+    output.push_str(rest);
+    redact_schemeless_tokens(&output)
+}
+
+fn redact_schemeless_tokens(value: &str) -> String {
+    let mut output = String::with_capacity(value.len());
+    let mut token = String::new();
+    let flush = |token: &mut String, output: &mut String| {
+        if token.is_empty() {
+            return;
+        }
+        if uc_core::proxy::validate_proxy(token).is_some() && token.contains('@') {
+            output.push_str(&redact_url(token));
+        } else {
+            output.push_str(token);
+        }
+        token.clear();
+    };
+    for ch in value.chars() {
+        if ch.is_whitespace() {
+            flush(&mut token, &mut output);
+            output.push(ch);
+        } else {
+            token.push(ch);
+        }
+    }
+    flush(&mut token, &mut output);
+    output
 }
 
 /// Whether a proxy entry carries a username or password.
@@ -89,7 +184,7 @@ pub fn redact_value(value: &mut Value) {
             }
         }
         Value::String(text) => {
-            let redacted = redact_url(text);
+            let redacted = redact_text(text);
             if redacted != *text {
                 *text = redacted;
             }
@@ -131,6 +226,57 @@ mod tests {
             redact_url("http://proxy.example:8080"),
             "http://proxy.example:8080"
         );
+    }
+
+    #[test]
+    fn an_email_or_an_at_sign_in_a_path_is_not_a_credential() {
+        assert_eq!(redact_url("support@example.com"), "support@example.com");
+        assert_eq!(
+            redact_url("Contact support@example.com for help"),
+            "Contact support@example.com for help"
+        );
+        assert_eq!(
+            redact_url("http://example.com/path@foo"),
+            "http://example.com/path@foo"
+        );
+        assert_eq!(redact_url("  plain text  "), "  plain text  ");
+    }
+
+    #[test]
+    fn embedded_proxy_urls_are_redacted_without_touching_surrounding_text() {
+        assert_eq!(
+            redact_text("proxy failed: http://user:pass@proxy.example:8080 (timeout)"),
+            "proxy failed: http://<REDACTED>@proxy.example:8080 (timeout)"
+        );
+        assert_eq!(
+            redact_text("user:pass@proxy.example:8080"),
+            "<REDACTED>@proxy.example:8080"
+        );
+        assert_eq!(
+            redact_text("Email support@example.com or visit http://example.com/path@foo"),
+            "Email support@example.com or visit http://example.com/path@foo"
+        );
+    }
+
+    #[test]
+    fn redaction_leaves_page_text_alone() {
+        let mut value = json!({
+            "text": "Email support@example.com or visit http://example.com/path@foo",
+            "html": "<a href=\"mailto:support@example.com\">support@example.com</a>",
+            "token": "secret-token",
+            "token_present": true
+        });
+        redact_value(&mut value);
+        assert_eq!(
+            value["text"],
+            "Email support@example.com or visit http://example.com/path@foo"
+        );
+        assert_eq!(
+            value["html"],
+            "<a href=\"mailto:support@example.com\">support@example.com</a>"
+        );
+        assert_eq!(value["token"], "<REDACTED>");
+        assert_eq!(value["token_present"], true);
     }
 
     #[test]

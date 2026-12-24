@@ -247,14 +247,31 @@ impl Resolution {
     }
 }
 
+/// Parse a provider name, rejecting unknown values instead of defaulting.
+fn parse_service(raw: &str) -> Option<CaptchaService> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "capsolver" => Some(CaptchaService::Capsolver),
+        "2captcha" | "twocaptcha" => Some(CaptchaService::Twocaptcha),
+        "anticaptcha" | "anti-captcha" => Some(CaptchaService::Anticaptcha),
+        "local" | "none" => Some(CaptchaService::Local),
+        _ => None,
+    }
+}
+
 /// Resolve the provider from the argument or the environment.
-fn resolve_service(explicit: Option<&str>) -> CaptchaService {
-    match explicit {
-        Some(value) => CaptchaService::parse(value),
-        None => match std::env::var(CAPTCHA_SERVICE_ENV) {
-            Ok(value) => CaptchaService::parse(&value),
-            Err(_) => CaptchaService::Capsolver,
-        },
+fn resolve_service(explicit: Option<&str>) -> Result<CaptchaService, String> {
+    if let Some(value) = explicit {
+        return parse_service(value).ok_or_else(|| {
+            format!("provider must be capsolver, 2captcha, anticaptcha, or local (got '{value}')")
+        });
+    }
+    match std::env::var(CAPTCHA_SERVICE_ENV) {
+        Ok(value) if !value.trim().is_empty() => parse_service(&value).ok_or_else(|| {
+            format!(
+                "{CAPTCHA_SERVICE_ENV} must be capsolver, 2captcha, anticaptcha, or local (got '{value}')"
+            )
+        }),
+        _ => Ok(CaptchaService::Capsolver),
     }
 }
 
@@ -735,22 +752,36 @@ async fn resolve_via_ocr(session: &mut uc_browser::CdpSession) -> Value {
     step
 }
 
+/// Script that tags the submit control belonging to the CAPTCHA input's form.
+fn submit_selector_script(input_selector: &str) -> String {
+    let input_json = serde_json::to_string(input_selector).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        r#"(() => {{
+          const input = document.querySelector({input_json});
+          const form = input && (input.form || input.closest('form'));
+          const scope = form || document;
+          const candidates = Array.from(
+            scope.querySelectorAll('button[type=submit], button:not([type]), input[type=submit]')
+          ).filter((el) => el.offsetParent !== null && !el.disabled);
+          if (!candidates.length) return null;
+          const button = candidates[0];
+          button.setAttribute('data-uc-captcha-submit', '1');
+          return 'button[data-uc-captcha-submit], input[data-uc-captcha-submit]';
+        }})()"#
+    )
+}
+
 /// Tag a usable submit control and return a selector for it.
 ///
-/// A visible button wins over a hidden one, and a form's own submitter wins over
-/// a stray `input[type=submit]` elsewhere on the page.
-async fn submit_selector(session: &mut uc_browser::CdpSession) -> Option<String> {
-    const SCRIPT: &str = r#"(() => {
-      const candidates = Array.from(
-        document.querySelectorAll('button[type=submit], button:not([type]), input[type=submit]')
-      ).filter((el) => el.offsetParent !== null && !el.disabled);
-      if (!candidates.length) return null;
-      const button = candidates[0];
-      button.setAttribute('data-uc-captcha-submit', '1');
-      return 'button[data-uc-captcha-submit], input[data-uc-captcha-submit]';
-    })()"#;
+/// A visible button wins over a hidden one, and the CAPTCHA input's own form
+/// wins over a stray `input[type=submit]` elsewhere on the page.
+async fn submit_selector(
+    session: &mut uc_browser::CdpSession,
+    input_selector: &str,
+) -> Option<String> {
+    let script = submit_selector_script(input_selector);
     session
-        .evaluate(SCRIPT, false)
+        .evaluate(&script, false)
         .await
         .ok()
         .and_then(|value| value.as_str().map(str::to_string))
@@ -796,7 +827,7 @@ async fn type_and_submit(session: &mut uc_browser::CdpSession, text: &str) -> Va
                 // submission on Enter is unreliable: a form with more than one
                 // field, or whose button is the only submitter, swallows it.
                 // Fall back to Enter for a form with no button.
-                match submit_selector(session).await {
+                match submit_selector(session, &input_selector).await {
                     Some(selector) => match element_center(session, &selector).await {
                         Some((x, y)) => {
                             let clicked = session.click_at(x, y).await.is_ok();
@@ -942,6 +973,7 @@ pub async fn resolve_challenge(
             args.resolution
         ))
     })?;
+    let service = resolve_service(args.provider.as_deref()).map_err(UcMcpError::InvalidArgument)?;
 
     let kind = match args.captcha_kind.as_deref() {
         Some(raw) => CaptchaKind::parse(raw).ok_or_else(|| {
@@ -1122,11 +1154,29 @@ pub async fn resolve_challenge(
     }
 
     // Path 5: a provider API.
-    let service = resolve_service(args.provider.as_deref());
     let api_key = resolve_api_key(args.api_key.as_deref());
     let task_type = task_type_for(challenge_type, args.task_type.as_deref());
 
     if !try_provider {
+        return Ok(json!({
+            "session_id": session_id,
+            "challenge_type": challenge_type_name,
+            "captcha_kind": kind.as_str(),
+            "resolved": false,
+            "resolved_by": null,
+            "page_url": page_url,
+            "task_type": task_type,
+            "steps": steps,
+        }));
+    }
+
+    if service == CaptchaService::Local {
+        steps.push(json!({
+            "path": "provider_api",
+            "service": "local",
+            "skipped": true,
+            "note": "the local provider has no API client; use resolution=ocr for local OCR or choose capsolver, 2captcha, or anticaptcha",
+        }));
         return Ok(json!({
             "session_id": session_id,
             "challenge_type": challenge_type_name,
@@ -1212,6 +1262,8 @@ pub async fn resolve_challenge(
         } else {
             step["error"] = json!("provider returned a solution with no token or text");
         }
+    } else {
+        step["error"] = json!("provider returned no solution");
     }
     step["resolved"] = json!(resolved);
     steps.push(step);
@@ -1270,6 +1322,32 @@ pub fn provider_catalogue() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_names_are_validated_instead_of_defaulting() {
+        assert_eq!(parse_service("capsolver"), Some(CaptchaService::Capsolver));
+        assert_eq!(parse_service("2captcha"), Some(CaptchaService::Twocaptcha));
+        assert_eq!(
+            parse_service("twocaptcha"),
+            Some(CaptchaService::Twocaptcha)
+        );
+        assert_eq!(
+            parse_service("anticaptcha"),
+            Some(CaptchaService::Anticaptcha)
+        );
+        assert_eq!(parse_service("local"), Some(CaptchaService::Local));
+        assert_eq!(parse_service("none"), Some(CaptchaService::Local));
+        assert_eq!(parse_service("bogus"), None);
+        assert!(resolve_service(Some("bogus")).is_err());
+    }
+
+    #[test]
+    fn the_submit_selector_is_scoped_to_the_captcha_inputs_form() {
+        let script = submit_selector_script("input[data-uc-captcha-input]");
+        assert!(script.contains("input.form"));
+        assert!(script.contains("closest('form')"));
+        assert!(script.contains("input[data-uc-captcha-input]"));
+    }
 
     #[test]
     fn provider_solution_tokens_are_extracted_from_known_fields() {

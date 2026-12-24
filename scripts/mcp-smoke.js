@@ -6,7 +6,12 @@
 // `tools/call`. Exits non-zero on the first protocol violation.
 
 const { spawn } = require("node:child_process");
+const fs = require("node:fs");
 const path = require("node:path");
+
+const cargoToml = fs.readFileSync(path.join(__dirname, "..", "Cargo.toml"), "utf8");
+const versionMatch = cargoToml.match(/^version\s*=\s*"([^"]+)"/m);
+const expectedVersion = versionMatch ? versionMatch[1] : null;
 
 const binary = process.argv[2];
 if (!binary) {
@@ -98,9 +103,9 @@ function check(name, condition, detail) {
   });
   check("initialize returns a result", init.result, JSON.stringify(init.error));
   check(
-    "server identifies itself as uc-mcp-server 2.0.0",
+    `server identifies itself as uc-mcp-server ${expectedVersion}`,
     init.result.serverInfo.name === "uc-mcp-server" &&
-      init.result.serverInfo.version === "2.0.0",
+      init.result.serverInfo.version === expectedVersion,
     JSON.stringify(init.result.serverInfo)
   );
   check(
@@ -299,6 +304,10 @@ function check(name, condition, detail) {
     "list_sessions reports the telemetry database",
     typeof sessionPayload.config.telemetry_db === "string"
   );
+  check(
+    "list_sessions reports the Chrome binary field",
+    Object.prototype.hasOwnProperty.call(sessionPayload.config, "chrome_binary")
+  );
 
   const proxyRejected = await send("tools/call", {
     name: "mcp_uc_configure_proxy",
@@ -337,6 +346,20 @@ function check(name, condition, detail) {
     proxyAcceptedPayload.egress_proxy === "http://127.0.0.1:8899",
     String(proxyAcceptedPayload.egress_proxy)
   );
+  check(
+    "configure_proxy renders the documented mode name",
+    proxyAcceptedPayload.mode === "static",
+    String(proxyAcceptedPayload.mode)
+  );
+  const proxyBadMode = await send("tools/call", {
+    name: "mcp_uc_configure_proxy",
+    arguments: { mode: "bogus" },
+  });
+  check(
+    "configure_proxy rejects an unknown mode",
+    proxyBadMode.error && proxyBadMode.error.code === -32602,
+    JSON.stringify(proxyBadMode.error)
+  );
   const sessionsAfterProxy = await send("tools/call", {
     name: "mcp_uc_list_sessions",
     arguments: { include_config: true },
@@ -366,6 +389,15 @@ function check(name, condition, detail) {
     seedPayload.prefs_path.endsWith("Preferences"),
     seedPayload.prefs_path
   );
+  const seedBadDirectory = await send("tools/call", {
+    name: "mcp_uc_seed_session",
+    arguments: { profile_path: profileDir, profile_directory: "." },
+  });
+  check(
+    "seed_session rejects a dot profile directory",
+    seedBadDirectory.error && seedBadDirectory.error.code === -32602,
+    JSON.stringify(seedBadDirectory.error)
+  );
 
   // Telemetry must have recorded both calls.
   const exportPath = path.join(profileDir, "telemetry.json");
@@ -379,6 +411,23 @@ function check(name, condition, detail) {
   check(
     "export_telemetry includes the CAPTCHA summary",
     typeof exportPayload.captcha_summary === "string"
+  );
+  const csvPath = path.join(profileDir, "telemetry.csv");
+  const csvExport = await send("tools/call", {
+    name: "mcp_uc_export_telemetry",
+    arguments: {
+      output_path: csvPath,
+      format: "csv",
+      session_id: `missing-${Date.now()}`,
+      include_captcha_stats: false,
+    },
+  });
+  const csvPayload = JSON.parse(textOf(csvExport.result));
+  check(
+    "export_telemetry writes a header-only CSV for an empty session filter",
+    csvPayload.rows === 0 &&
+      fs.readFileSync(csvPath, "utf8").startsWith("id,session_id,tool,ok,duration_ms,detail,recorded_at"),
+    JSON.stringify(csvPayload)
   );
 
   // Caller mistakes must surface as JSON-RPC invalid_params, not silence.

@@ -223,6 +223,28 @@ fn is_writable_dir(path: &Path) -> bool {
     }
 }
 
+/// Settings cipher that accepts both readable JSON and UC-2's encrypted envelope.
+///
+/// The GUI writes the document encrypted with the host-bound key from
+/// `uc_core::secure_string`; tests and hand-written files use plain JSON.
+/// `decrypt_string` already returns non-base64 input verbatim, but checking for
+/// JSON first keeps plain files readable even when the host fingerprint is
+/// unavailable.
+struct RuntimeSettingsCipher;
+
+impl uc_core::settings::SettingsCipher for RuntimeSettingsCipher {
+    fn encrypt(&self, plain: &str) -> Result<String, String> {
+        Ok(plain.to_string())
+    }
+
+    fn decrypt(&self, stored: &str) -> Result<String, String> {
+        if serde_json::from_str::<serde_json::Value>(stored).is_ok() {
+            return Ok(stored.to_string());
+        }
+        uc_core::secure_string::decrypt_string(stored).map_err(|error| error.to_string())
+    }
+}
+
 /// Apply the UC-2 settings document at `path` to the process environment.
 ///
 /// The document is the same one the UC-2 GUI writes. Only the fields that map
@@ -235,14 +257,13 @@ pub fn apply_settings_file(path: &Path) -> Result<Vec<String>, String> {
             path.display()
         ));
     }
-    let loaded = uc_core::settings::load_document(path, &uc_core::settings::PlainCipher).map_err(
-        |error| {
+    let loaded =
+        uc_core::settings::load_document(path, &RuntimeSettingsCipher).map_err(|error| {
             format!(
                 "could not read settings document {}: {error}",
                 path.display()
             )
-        },
-    )?;
+        })?;
     if loaded.origin == uc_core::settings::SettingsOrigin::Defaults {
         return Err(format!(
             "settings document {} is empty or unreadable",
@@ -360,6 +381,16 @@ pub fn extend_no_proxy(current: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_cipher_accepts_plain_json_and_encrypted_documents() {
+        use uc_core::settings::SettingsCipher;
+        let plain = r#"{"openrouter_keys":"key-a"}"#;
+        assert_eq!(RuntimeSettingsCipher.decrypt(plain).unwrap(), plain);
+        if let Ok(encrypted) = uc_core::secure_string::encrypt_string(plain) {
+            assert_eq!(RuntimeSettingsCipher.decrypt(&encrypted).unwrap(), plain);
+        }
+    }
 
     #[test]
     fn defaults_match_the_documented_contract() {
