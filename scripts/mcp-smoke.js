@@ -151,8 +151,7 @@ function check(name, condition, detail) {
     "launch schema requires target_url",
     Array.isArray(launchSchema.required) && launchSchema.required.includes("target_url"),
     JSON.stringify(launchSchema.required)
-  );
-  check(
+  );  check(
     "launch schema defaults debug_port to 9222",
     launchSchema.properties.debug_port &&
       launchSchema.properties.debug_port.default === 9222,
@@ -179,6 +178,31 @@ function check(name, condition, detail) {
     JSON.stringify(interactSchema.properties.action.enum) ===
       JSON.stringify(["click", "type", "scroll"]),
     JSON.stringify(interactSchema.properties.action.enum)
+  );
+
+  const evidenceSchema = tools.find(
+    (tool) => tool.name === "mcp_uc_capture_page_evidence"
+  ).inputSchema;
+  check(
+    "evidence schema offers the page snapshot",
+    Boolean(evidenceSchema.properties.include_snapshot) &&
+      evidenceSchema.properties.include_snapshot.default === false,
+    JSON.stringify(evidenceSchema.properties.include_snapshot)
+  );
+  check(
+    "evidence schema bounds the returned HTML",
+    evidenceSchema.properties.max_html_bytes &&
+      evidenceSchema.properties.max_html_bytes.default === 512000,
+    JSON.stringify(evidenceSchema.properties.max_html_bytes)
+  );
+  check(
+    "evidence schema keeps the HTML and text on by default",
+    evidenceSchema.properties.include_html.default === true &&
+      evidenceSchema.properties.include_text.default === true,
+    JSON.stringify([
+      evidenceSchema.properties.include_html.default,
+      evidenceSchema.properties.include_text.default
+    ])
   );
 
   const challengeSchema = tools.find(

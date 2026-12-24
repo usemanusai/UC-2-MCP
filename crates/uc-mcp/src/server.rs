@@ -247,7 +247,7 @@ impl UcMcpServer {
 
     #[tool(
         name = "mcp_uc_capture_page_evidence",
-        description = "Asks the REA capture extension for the current page's login-form selectors (six strategies per field) and its passive anti-bot verdict, returning both as one evidence record. Never fills a field."
+        description = "Asks the REA capture extension for the current page's login-form selectors (six strategies per field) and its passive anti-bot verdict, returning both as one evidence record. Set include_snapshot to also get the page's innerHTML and outerHTML, its visible text, every form, storage key names, resource hosts, and an honest post-login read. Never fills a field and never reads a cookie or storage value."
     )]
     async fn capture_page_evidence(
         &self,

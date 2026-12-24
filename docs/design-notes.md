@@ -36,6 +36,16 @@ carries the map's age and staleness instead of pretending to be current. The
 extension never fills a field: UC types credentials itself through
 `Input.insertText`.
 
+The same extension answers a second question the specification does not ask:
+what the page looks like *after* the session is through. `mcp_uc_capture_page_evidence`
+can return the page's `innerHTML` and `outerHTML`, its visible text, every form,
+its storage key names, and a post-login read, all bounded before they cross the
+message channel and digested so two snapshots can be compared without shipping
+the HTML twice. It is value-blind by design — cookie and storage *values* are
+never read, only names and sizes — because a snapshot lands in an evidence row.
+The post-login verdict is a heuristic that lists the signals it fired on, so a
+caller can disagree with it instead of trusting it blindly.
+
 The tool names and input schemas from section 5 of the specification are
 implemented verbatim, with `session_id` added as an optional field on every tool
 that needs a browser.

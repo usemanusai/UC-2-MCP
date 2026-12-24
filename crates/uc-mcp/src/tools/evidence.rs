@@ -15,8 +15,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use uc_browser::rea_bridge::{
-    capture_login_form_with, challenge_verdict_with, live_selectors_with, DEFAULT_BRIDGE_ATTEMPTS,
-    DEFAULT_BRIDGE_TIMEOUT_MS,
+    capture_login_form_with, challenge_verdict_with, live_selectors_with, page_snapshot_with,
+    ReaPageSnapshotOptions, DEFAULT_BRIDGE_ATTEMPTS, DEFAULT_BRIDGE_TIMEOUT_MS,
 };
 
 use crate::error::ToolResult;
@@ -44,6 +44,38 @@ pub struct CapturePageEvidenceArgs {
     /// Re-capture the page instead of reading the warm map.
     #[serde(default)]
     pub force_live_refresh: bool,
+    /// Include the page snapshot: HTML, text, forms, storage keys, and the
+    /// post-login read. Off by default because the HTML alone can be hundreds
+    /// of kilobytes.
+    #[serde(default)]
+    pub include_snapshot: bool,
+    /// Within the snapshot, return the page's HTML. Defaults to true.
+    #[serde(default = "default_true")]
+    pub include_html: bool,
+    /// Within the snapshot, return the page's visible text. Defaults to true.
+    #[serde(default = "default_true")]
+    pub include_text: bool,
+    /// Cap on each returned HTML string, in characters.
+    #[serde(default = "default_max_html_bytes")]
+    pub max_html_bytes: u64,
+    /// Cap on the returned visible text, in characters.
+    #[serde(default = "default_max_text_chars")]
+    pub max_text_chars: u64,
+    /// Cap on every list in the snapshot.
+    #[serde(default = "default_max_list_items")]
+    pub max_list_items: u64,
+}
+
+fn default_max_html_bytes() -> u64 {
+    ReaPageSnapshotOptions::default().max_html_bytes
+}
+
+fn default_max_text_chars() -> u64 {
+    ReaPageSnapshotOptions::default().max_text_chars
+}
+
+fn default_max_list_items() -> u64 {
+    ReaPageSnapshotOptions::default().max_list_items
 }
 
 fn default_true() -> bool {
@@ -135,6 +167,34 @@ pub async fn capture_page_evidence(
         );
     }
 
+    if args.include_snapshot {
+        let snapshot = page_snapshot_with(
+            &mut session.cdp,
+            ReaPageSnapshotOptions {
+                include_html: args.include_html,
+                include_text: args.include_text,
+                max_html_bytes: args.max_html_bytes,
+                max_text_chars: args.max_text_chars,
+                max_list_items: args.max_list_items,
+            },
+            timeout_ms,
+            attempts,
+        )
+        .await?;
+        let map = result.as_object_mut().expect("object literal above");
+        map.insert("snapshot".to_string(), snapshot.to_json());
+        map.insert(
+            "post_login".to_string(),
+            json!({
+                "authenticated": snapshot.post_login.authenticated,
+                "signals": snapshot.post_login.signals,
+                "has_password_field": snapshot.post_login.has_password_field,
+            }),
+        );
+        map.insert("html_truncated".to_string(), json!(snapshot.html.truncated));
+        map.insert("html_sha256".to_string(), json!(snapshot.html.sha256));
+    }
+
     Ok(result)
 }
 
@@ -157,6 +217,12 @@ mod tests {
         assert!(!args.challenge_only);
         assert!(args.include_live_map);
         assert!(!args.force_live_refresh);
+        assert!(!args.include_snapshot);
+        assert!(args.include_html);
+        assert!(args.include_text);
+        assert_eq!(args.max_html_bytes, 512_000);
+        assert_eq!(args.max_text_chars, 64_000);
+        assert_eq!(args.max_list_items, 50);
 
         let args: CapturePageEvidenceArgs = serde_json::from_value(json!({
             "session_id": "session-abc",
@@ -164,7 +230,13 @@ mod tests {
             "attempts": 3,
             "challenge_only": true,
             "include_live_map": false,
-            "force_live_refresh": true
+            "force_live_refresh": true,
+            "include_snapshot": true,
+            "include_html": false,
+            "include_text": false,
+            "max_html_bytes": 4096,
+            "max_text_chars": 128,
+            "max_list_items": 5
         }))
         .expect("explicit");
         assert_eq!(args.session_id.as_deref(), Some("session-abc"));
@@ -173,5 +245,11 @@ mod tests {
         assert!(args.challenge_only);
         assert!(!args.include_live_map);
         assert!(args.force_live_refresh);
+        assert!(args.include_snapshot);
+        assert!(!args.include_html);
+        assert!(!args.include_text);
+        assert_eq!(args.max_html_bytes, 4096);
+        assert_eq!(args.max_text_chars, 128);
+        assert_eq!(args.max_list_items, 5);
     }
 }
