@@ -233,6 +233,11 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
             "session id '{session_id}' is already registered"
         )));
     }
+    if state.sessions.len().await >= state.sessions.max_sessions() {
+        return Err(UcMcpError::SessionLimit {
+            limit: state.sessions.max_sessions(),
+        });
+    }
 
     let profile_dir = match &args.profile_path {
         Some(path) if !path.trim().is_empty() => PathBuf::from(path),
@@ -443,6 +448,7 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
 pub async fn stealth(state: &ServerState, args: BrowserStealthArgs) -> ToolResult<Value> {
     let handle = state.sessions.resolve(args.session_id.as_deref()).await?;
     let mut session = handle.lock().await;
+    note_call(&mut session);
 
     let mut config = StealthConfig::default();
     if let Some(languages) = &args.languages {
@@ -519,6 +525,7 @@ pub async fn navigate(state: &ServerState, args: NavigateArgs) -> ToolResult<Val
     }
     let handle = state.sessions.resolve(args.session_id.as_deref()).await?;
     let mut session = handle.lock().await;
+    note_call(&mut session);
 
     session.cdp.navigate(&args.url).await.map_err(|error| {
         UcMcpError::Browser(uc_browser::BrowserError::DevTools(format!(
@@ -567,6 +574,7 @@ fn full_page_clip(metrics: &Value) -> Option<Value> {
 pub async fn screenshot(state: &ServerState, args: ScreenshotArgs) -> ToolResult<Value> {
     let handle = state.sessions.resolve(args.session_id.as_deref()).await?;
     let mut session = handle.lock().await;
+    note_call(&mut session);
 
     let png = if args.full_page {
         let metrics = session

@@ -9,6 +9,7 @@
 //! `uc-browser`'s frame-aware resolver, so a match always carries the frame it
 //! lives in.
 
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use schemars::JsonSchema;
@@ -17,11 +18,12 @@ use serde_json::{json, Value};
 
 use uc_browser::discoverer::{best_selector, extract_dom, heuristic_score};
 use uc_browser::finder::find_field;
-use uc_browser::locators::{safe_find, verify_render_time, Located};
+use uc_browser::locators::{frame_tree, safe_find, verify_render_time, Located};
 use uc_browser::rea_bridge::{live_selectors, ReaFieldRole, ReaSelectorRecord};
 use uc_kernel::heuristics::{corpus_counts, FieldKind};
 
 use crate::error::{ToolResult, UcMcpError};
+use crate::frame::{evaluate_in_frame, find_in_any_frame};
 use crate::state::ServerState;
 use crate::tools::browser::note_call;
 
@@ -84,7 +86,7 @@ pub struct LocateElementArgs {
     pub explicit_selector: Option<String>,
     /// Nested iframe hierarchy the caller expects the element in.
     #[serde(default)]
-    pub frame_path: Vec<String>,
+    pub frame_path: Vec<usize>,
     /// Heuristic corpus role for Tier 2 (`email`, `password`, `submit`, `next`).
     #[serde(default)]
     pub field: Option<String>,
@@ -163,49 +165,44 @@ fn rea_role_for(element_type: ElementType, explicit: Option<&str>) -> Option<Rea
     }
 }
 
-/// Evaluate a script in the frame an element lives in, or the main document.
-async fn evaluate_in_frame(
+/// Find a selector inside one requested frame path.
+async fn find_in_requested_frame(
     session: &mut uc_browser::CdpSession,
-    frame: Option<&uc_browser::locators::FramePath>,
-    script: &str,
-) -> Result<Value, String> {
-    let Some(frame) = frame else {
-        return session
-            .evaluate(script, false)
-            .await
-            .map_err(|error| error.to_string());
-    };
-    let world = session
-        .call(
-            "Page.createIsolatedWorld",
-            json!({"frameId": frame.frame_id, "worldName": "uc-mcp"}),
-        )
+    selector: &str,
+    frame_path: &[usize],
+) -> Option<Located> {
+    let frames = frame_tree(session).await;
+    let frame = frames
+        .into_iter()
+        .find(|frame| frame.indexes == frame_path)?;
+    let encoded = serde_json::to_string(selector).ok()?;
+    let script = format!("document.querySelector({encoded}) !== null");
+    let exists = evaluate_in_frame(session, Some(&frame), &script)
         .await
-        .map_err(|error| error.to_string())?;
-    let context_id = world
-        .get("executionContextId")
-        .and_then(Value::as_i64)
-        .ok_or_else(|| "Page.createIsolatedWorld returned no context".to_string())?;
-    let response = session
-        .call(
-            "Runtime.evaluate",
-            json!({
-                "expression": script,
-                "contextId": context_id,
-                "returnByValue": true,
-                "awaitPromise": true,
-            }),
-        )
-        .await
-        .map_err(|error| error.to_string())?;
-    if response.get("exceptionDetails").is_some() {
-        return Err("evaluation threw in frame".to_string());
-    }
-    Ok(response
-        .get("result")
-        .and_then(|result| result.get("value"))
-        .cloned()
-        .unwrap_or(Value::Null))
+        .ok()?;
+    (exists == Value::Bool(true)).then(|| Located {
+        frame: Some(frame),
+        selector: selector.to_string(),
+    })
+}
+
+fn frame_matches(located: &Located, frame_path: &[usize]) -> bool {
+    frame_path.is_empty()
+        || located
+            .frame
+            .as_ref()
+            .map(|frame| frame.indexes == frame_path)
+            .unwrap_or(false)
+}
+
+async fn find_verified_in_any_frame(
+    session: &mut uc_browser::CdpSession,
+    selector: &str,
+    description: &str,
+) -> Option<Located> {
+    let located = find_in_any_frame(session, selector).await?;
+    let verdict = verify_render_time(session, &located, description).await;
+    verdict.valid.then_some(located)
 }
 
 /// Describe a resolved element.
@@ -278,7 +275,34 @@ pub async fn locate_element(state: &ServerState, args: LocateElementArgs) -> Too
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        match safe_find(&mut session.cdp, selector, timeout, element_type_name).await {
+        let located = if args.frame_path.is_empty() {
+            match find_verified_in_any_frame(&mut session.cdp, selector, element_type_name).await {
+                Some(located) => Ok(located),
+                None => safe_find(&mut session.cdp, selector, timeout, element_type_name).await,
+            }
+        } else {
+            match find_in_requested_frame(&mut session.cdp, selector, &args.frame_path).await {
+                Some(located) => {
+                    let verdict =
+                        verify_render_time(&mut session.cdp, &located, element_type_name).await;
+                    if verdict.valid {
+                        Ok(located)
+                    } else {
+                        Err(uc_browser::locators::LocatorError {
+                            description: element_type_name.to_string(),
+                            selector: selector.to_string(),
+                            timeout_secs: timeout.as_secs(),
+                        })
+                    }
+                }
+                None => Err(uc_browser::locators::LocatorError {
+                    description: element_type_name.to_string(),
+                    selector: selector.to_string(),
+                    timeout_secs: timeout.as_secs(),
+                }),
+            }
+        };
+        match located {
             Ok(located) => {
                 let detail = describe(&mut session.cdp, &located, args.verify_render).await;
                 return Ok(json!({
@@ -305,19 +329,32 @@ pub async fn locate_element(state: &ServerState, args: LocateElementArgs) -> Too
     if let Some(field) = field_for(element_type, args.field.as_deref()) {
         match find_field(&mut session.cdp, field).await {
             Ok(Some(candidate)) => {
-                let located = Located::main(candidate.selector.clone());
-                let detail = describe(&mut session.cdp, &located, args.verify_render).await;
-                return Ok(json!({
-                    "session_id": session.id,
+                let located = if args.frame_path.is_empty() {
+                    Some(Located::main(candidate.selector.clone()))
+                } else {
+                    find_in_requested_frame(&mut session.cdp, &candidate.selector, &args.frame_path)
+                        .await
+                };
+                if let Some(located) = located {
+                    let detail = describe(&mut session.cdp, &located, args.verify_render).await;
+                    return Ok(json!({
+                        "session_id": session.id,
+                        "tier": 2,
+                        "tier_name": "heuristic_corpus",
+                        "resolved": true,
+                        "element_type": element_type_name,
+                        "field": field.key(),
+                        "corpus": corpus_counts(),
+                        "requested_frame_path": args.frame_path,
+                        "detail": detail,
+                        "attempts": attempts,
+                    }));
+                }
+                attempts.push(json!({
                     "tier": 2,
                     "tier_name": "heuristic_corpus",
-                    "resolved": true,
-                    "element_type": element_type_name,
                     "field": field.key(),
-                    "corpus": corpus_counts(),
-                    "requested_frame_path": args.frame_path,
-                    "detail": detail,
-                    "attempts": attempts,
+                    "error": "selector matched outside the requested frame",
                 }));
             }
             Ok(None) => attempts.push(json!({
@@ -340,25 +377,20 @@ pub async fn locate_element(state: &ServerState, args: LocateElementArgs) -> Too
     let scored = heuristic_score(&elements);
     let candidates: Vec<(String, u32)> = elements.iter().filter_map(best_selector).collect();
 
-    let mut resolved: Option<(String, u32)> = None;
+    let mut resolved: Option<(Located, u32)> = None;
     for (selector, rank) in &candidates {
-        if safe_find(
-            &mut session.cdp,
-            selector,
-            Duration::from_secs(2),
-            element_type_name,
-        )
-        .await
-        .is_ok()
+        if let Some(located) =
+            find_verified_in_any_frame(&mut session.cdp, selector, element_type_name).await
         {
-            resolved = Some((selector.clone(), *rank));
-            break;
+            if frame_matches(&located, &args.frame_path) {
+                resolved = Some((located, *rank));
+                break;
+            }
         }
     }
 
     match resolved {
-        Some((selector, rank)) => {
-            let located = Located::main(selector.clone());
+        Some((located, rank)) => {
             let detail = describe(&mut session.cdp, &located, args.verify_render).await;
             Ok(json!({
                 "session_id": session.id,
@@ -391,7 +423,7 @@ pub async fn locate_element(state: &ServerState, args: LocateElementArgs) -> Too
             match live_selectors(&mut session.cdp, false).await {
                 Ok(snapshot) => {
                     let mut considered = 0usize;
-                    let mut live_hit: Option<(String, ReaSelectorRecord)> = None;
+                    let mut live_hit: Option<(Located, ReaSelectorRecord)> = None;
                     for record in &snapshot.selectors {
                         if !record.visible {
                             continue;
@@ -406,23 +438,23 @@ pub async fn locate_element(state: &ServerState, args: LocateElementArgs) -> Too
                         if selector.is_empty() {
                             continue;
                         }
-                        if safe_find(
+                        if let Some(located) = find_verified_in_any_frame(
                             &mut session.cdp,
                             &selector,
-                            Duration::from_secs(2),
                             element_type_name,
                         )
                         .await
-                        .is_ok()
                         {
-                            live_hit = Some((selector, record.clone()));
-                            break;
+                            if frame_matches(&located, &args.frame_path) {
+                                live_hit = Some((located, record.clone()));
+                                break;
+                            }
                         }
                     }
 
                     match live_hit {
-                        Some((selector, record)) => {
-                            let located = Located::main(selector.clone());
+                        Some((located, record)) => {
+                            let selector = located.selector.clone();
                             let detail =
                                 describe(&mut session.cdp, &located, args.verify_render).await;
                             Ok(json!({
@@ -503,6 +535,40 @@ pub async fn locate_element(state: &ServerState, args: LocateElementArgs) -> Too
     }
 }
 
+/// Compute each accessibility node's depth from its `parentId` links.
+///
+/// Chrome's `Accessibility.getFullAXTree` nodes do not carry a `depth` field;
+/// the depth has to be derived from the parent chain or `max_depth` would be
+/// silently ignored.
+fn node_depths(nodes: &[Value]) -> HashMap<String, u32> {
+    let mut parents: HashMap<String, Option<String>> = HashMap::new();
+    for node in nodes {
+        let Some(id) = node.get("nodeId").and_then(Value::as_str) else {
+            continue;
+        };
+        let parent = node
+            .get("parentId")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        parents.insert(id.to_string(), parent);
+    }
+    let mut depths = HashMap::with_capacity(parents.len());
+    for id in parents.keys() {
+        let mut depth = 0u32;
+        let mut current = id.clone();
+        let mut seen = HashSet::new();
+        while let Some(Some(parent)) = parents.get(&current) {
+            if !seen.insert(current.clone()) || depth > 1024 {
+                break;
+            }
+            depth += 1;
+            current = parent.clone();
+        }
+        depths.insert(id.clone(), depth);
+    }
+    depths
+}
+
 /// Return the page's accessibility tree.
 pub async fn extract_accessibility_tree(
     state: &ServerState,
@@ -534,6 +600,7 @@ pub async fn extract_accessibility_tree(
         .cloned()
         .unwrap_or_default();
 
+    let depths = node_depths(&nodes);
     let mut flattened = Vec::new();
     for node in &nodes {
         if flattened.len() >= args.max_nodes {
@@ -546,16 +613,17 @@ pub async fn extract_accessibility_tree(
         if ignored && !args.include_ignored {
             continue;
         }
-        let depth = node
-            .get("depth")
-            .and_then(Value::as_u64)
-            .unwrap_or_default() as u32;
+        let node_id = node.get("nodeId").and_then(Value::as_str);
+        let depth = node_id
+            .and_then(|id| depths.get(id).copied())
+            .unwrap_or_default();
         if depth > args.max_depth {
             continue;
         }
         flattened.push(json!({
             "node_id": node.get("nodeId"),
             "parent_id": node.get("parentId"),
+            "depth": depth,
             "role": node.get("role").and_then(|role| role.get("value")),
             "name": node.get("name").and_then(|name| name.get("value")),
             "value": node.get("value").and_then(|value| value.get("value")),
@@ -578,6 +646,21 @@ pub async fn extract_accessibility_tree(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accessibility_depths_follow_parent_links() {
+        let nodes = vec![
+            json!({"nodeId": "1"}),
+            json!({"nodeId": "2", "parentId": "1"}),
+            json!({"nodeId": "3", "parentId": "2"}),
+            json!({"nodeId": "4", "parentId": "missing"}),
+        ];
+        let depths = node_depths(&nodes);
+        assert_eq!(depths.get("1"), Some(&0));
+        assert_eq!(depths.get("2"), Some(&1));
+        assert_eq!(depths.get("3"), Some(&2));
+        assert_eq!(depths.get("4"), Some(&1));
+    }
 
     #[test]
     fn tier_four_narrows_by_the_requested_role() {

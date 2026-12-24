@@ -34,13 +34,27 @@ const PAGE = `<!doctype html>
   </form>
   <p id="result"></p>
   <a id="help" href="/help">Need help?</a>
+  <iframe id="frame" src="/frame" style="width: 420px; height: 220px"></iframe>
   <div style="height: 2400px">tall page for full-page capture</div>
+</body>
+</html>`;
+
+const FRAME_PAGE = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>UC-2 MCP frame</title></head>
+<body>
+  <form id="frame-form" onsubmit="event.preventDefault(); document.getElementById('frame-result').textContent = 'frame:' + document.getElementById('frame-email').value;">
+    <label for="frame-email">Frame email</label>
+    <input id="frame-email" name="frame-email" type="email">
+    <button id="frame-submit" type="submit">Frame submit</button>
+  </form>
+  <p id="frame-result"></p>
 </body>
 </html>`;
 
 const server = http.createServer((request, response) => {
   response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-  response.end(PAGE);
+  response.end(request.url === "/frame" ? FRAME_PAGE : PAGE);
 });
 
 const child = spawn(binary, ["--transport", "stdio"], {
@@ -187,6 +201,51 @@ async function call(tool, args) {
   check("tier 1 reports the element tag", tier1.detail.element.tag === "INPUT");
   check("tier 1 render verdict passes", tier1.detail.render_verdict.valid === true);
 
+  const frameLocated = await call("mcp_uc_locate_element", {
+    session_id: sessionId,
+    element_type: "input_field",
+    explicit_selector: "#frame-email",
+    frame_path: [0],
+  });
+  check("tier 1 resolves a selector inside the requested frame", frameLocated.resolved === true && frameLocated.tier === 1);
+  check(
+    "tier 1 reports the frame path",
+    frameLocated.detail.frame && frameLocated.detail.frame.indexes[0] === 0,
+    JSON.stringify(frameLocated.detail.frame)
+  );
+  check(
+    "tier 1 describes the element inside the frame",
+    frameLocated.detail.element && frameLocated.detail.element.tag === "INPUT",
+    JSON.stringify(frameLocated.detail.element)
+  );
+
+  const frameTyped = await call("mcp_uc_interact_human", {
+    session_id: sessionId,
+    action: "type",
+    selector: "#frame-email",
+    text_content: "frame@example.com",
+  });
+  check("typing works inside a same-origin frame", frameTyped.characters === 17, String(frameTyped.characters));
+
+  const frameClicked = await call("mcp_uc_interact_human", {
+    session_id: sessionId,
+    action: "click",
+    selector: "#frame-submit",
+  });
+  check("clicking works inside a same-origin frame", frameClicked.selector === "#frame-submit");
+
+  const frameResult = await call("mcp_uc_locate_element", {
+    session_id: sessionId,
+    element_type: "custom_element",
+    explicit_selector: "#frame-result",
+    frame_path: [0],
+  });
+  check(
+    "the frame form submitted the typed value",
+    frameResult.detail.element && frameResult.detail.element.text === "frame:frame@example.com",
+    JSON.stringify(frameResult.detail.element)
+  );
+
   const tier2 = await call("mcp_uc_locate_element", {
     session_id: sessionId,
     element_type: "input_field",
@@ -240,6 +299,15 @@ async function call(tool, args) {
     tree.nodes.some((node) => node.role === "textbox"),
     JSON.stringify(tree.nodes.slice(0, 5))
   );
+  const shallowTree = await call("mcp_uc_extract_accessibility_tree", {
+    session_id: sessionId,
+    max_depth: 1,
+  });
+  check(
+    "accessibility max_depth limits the returned nodes",
+    shallowTree.returned_nodes < tree.returned_nodes,
+    `${shallowTree.returned_nodes} vs ${tree.returned_nodes}`
+  );
 
   const screenshotPath = path.join(profileRoot, "shot.png");
   const shot = await call("mcp_uc_screenshot", {
@@ -251,6 +319,13 @@ async function call(tool, args) {
   check(
     "screenshot starts with the PNG magic bytes",
     fs.readFileSync(screenshotPath).subarray(0, 4).toString("hex") === "89504e47"
+  );
+
+  const inline = await call("mcp_uc_screenshot", { session_id: sessionId });
+  check(
+    "screenshot returns inline base64 when no output_path is given",
+    typeof inline.image_base64 === "string" && inline.image_base64.startsWith("iVBOR"),
+    String(inline.image_base64 && inline.image_base64.slice(0, 8))
   );
 
   const fullPath = path.join(profileRoot, "full.png");
@@ -265,6 +340,14 @@ async function call(tool, args) {
     full.bytes > shot.bytes,
     `${full.bytes} vs ${shot.bytes}`
   );
+
+  const navigated = await call("mcp_uc_navigate", {
+    session_id: sessionId,
+    url: `${targetUrl}help`,
+  });
+  check("navigate reports the requested URL", navigated.requested_url === `${targetUrl}help`);
+  check("navigate reaches readyState complete", navigated.ready_state_complete === true);
+  check("navigate reports the current URL", navigated.url === `${targetUrl}help`, navigated.url);
 
   const sessions = await call("mcp_uc_list_sessions", {});
   check("one session is live", sessions.count === 1, String(sessions.count));

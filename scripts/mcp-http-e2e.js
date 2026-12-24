@@ -4,7 +4,10 @@
 // Usage: node scripts/mcp-http-e2e.js <path-to-uc-mcp>
 
 const { spawn, spawnSync } = require("node:child_process");
+const fs = require("node:fs");
 const net = require("node:net");
+const os = require("node:os");
+const path = require("node:path");
 
 const binary = process.argv[2];
 if (!binary) {
@@ -73,10 +76,23 @@ async function waitForPort(port, timeoutMs = 15000) {
   check("--version exits cleanly", version.status === 0, version.stderr);
   check("--version prints a version", /\d+\.\d+\.\d+/.test(version.stdout), version.stdout);
 
+  const settingsDir = fs.mkdtempSync(path.join(os.tmpdir(), "uc-mcp-http-"));
+  const settingsPath = path.join(settingsDir, "settings.json");
+  fs.writeFileSync(settingsPath, JSON.stringify({ openrouter_keys: "" }));
+
   const port = await freePort();
   const child = spawn(
     binary,
-    ["--transport", "http", "--bind", "127.0.0.1", "--port", String(port)],
+    [
+      "--transport",
+      "http",
+      "--bind",
+      "127.0.0.1",
+      "--port",
+      String(port),
+      "--settings",
+      settingsPath,
+    ],
     { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, RUST_LOG: "warn" } }
   );
   let stderr = "";
@@ -143,7 +159,7 @@ async function waitForPort(port, timeoutMs = 15000) {
         jsonrpc: "2.0",
         id: 3,
         method: "tools/call",
-        params: { name: "mcp_uc_list_sessions", arguments: {} },
+        params: { name: "mcp_uc_list_sessions", arguments: { include_config: true } },
       }),
     });
     const called = parseSse(await callResponse.text());
@@ -152,11 +168,18 @@ async function waitForPort(port, timeoutMs = 15000) {
       called && called.result && called.result.isError !== true,
       JSON.stringify(called)
     );
+    const listedSessions = JSON.parse(called.result.content[0].text);
+    check(
+      "--settings reaches the server configuration",
+      listedSessions.config && listedSessions.config.settings_path === settingsPath,
+      JSON.stringify(listedSessions.config)
+    );
   } finally {
     if (child.exitCode === null) {
       child.kill();
       await new Promise((resolve) => child.once("exit", resolve));
     }
+    fs.rmSync(settingsDir, { recursive: true, force: true });
   }
 
   console.log(`\n${checks} checks passed`);

@@ -360,6 +360,15 @@ function check(name, condition, detail) {
     proxyBadMode.error && proxyBadMode.error.code === -32602,
     JSON.stringify(proxyBadMode.error)
   );
+  const proxyBadSession = await send("tools/call", {
+    name: "mcp_uc_configure_proxy",
+    arguments: { session_id: `missing-${Date.now()}` },
+  });
+  check(
+    "configure_proxy rejects an unknown session",
+    proxyBadSession.error && proxyBadSession.error.code === -32602,
+    JSON.stringify(proxyBadSession.error)
+  );
   const sessionsAfterProxy = await send("tools/call", {
     name: "mcp_uc_list_sessions",
     arguments: { include_config: true },

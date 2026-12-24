@@ -134,15 +134,25 @@ where
 }
 
 /// Platform data directory, honouring `UC_DATA_DIR`.
+///
+/// This is deliberately independent of `UC_CAPTCHA_STATS_PATH`: overriding the
+/// statistics document must not move the telemetry database or profile root.
 pub fn default_data_dir() -> PathBuf {
     if let Some(path) = std::env::var_os("UC_DATA_DIR") {
         return PathBuf::from(path);
     }
-    // The reporting crate already resolves the canonical UC data directory.
-    if let Some(parent) = uc_reporting::captcha_stats::default_path().parent() {
-        return parent.to_path_buf();
-    }
-    std::env::temp_dir().join("uc")
+    let base = if cfg!(windows) {
+        std::env::var_os("APPDATA")
+            .or_else(|| std::env::var_os("LOCALAPPDATA"))
+            .map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
+            })
+    };
+    base.unwrap_or_else(|| PathBuf::from(".")).join("uc")
 }
 
 /// Read a `usize` environment variable, ignoring unparsable values.

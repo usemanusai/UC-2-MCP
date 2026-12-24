@@ -160,7 +160,7 @@ The values must be the **qualified** names. ARTEX matches these lists with
 | `/home/exec` is a 128 MB tmpfs | Too small for a Chrome profile, which is why the profile root is not left at its default under `$HOME`. |
 | `/home/exec` is owned by root | The image runs as uid 10001, so it cannot create `$HOME/.local` or Chrome's crash database there. Chrome then aborts with `chrome_crashpad_handler: --database is required` and the launch surfaces only as a DevTools port timeout. The server probes `$HOME` at startup and, when it is not writable, points `HOME` at `<profile root>/home` and logs a warning. Mount the tmpfs with `uid=10001,gid=10001` to avoid the fallback. |
 | `/tmp` is a 128 MB tmpfs, `noexec` | `--disable-dev-shm-usage` is already passed, so Chrome uses `/tmp` instead of `/dev/shm`. Keep one or two sessions per container. |
-| `CapDrop: ALL`, `no-new-privileges` | Chrome's namespace sandbox cannot start. Both launch modes pass `--no-sandbox`; `headless_mode: true` adds `--headless=new`, and `headless_mode: false` starts `Xvfb` on demand (Linux only), so a headed launch works inside the container. |
+| `CapDrop: ALL`, `no-new-privileges` | Chrome's namespace sandbox cannot start. In the Linux container both launch modes pass `--no-sandbox`; `headless_mode: true` adds `--headless=new`, and `headless_mode: false` starts `Xvfb` on demand (Linux only), so a headed launch works inside the container. |
 | `PidsLimit: 256` | One Chrome instance uses roughly 20–40 processes. Fine for one or two sessions; not for eight. |
 | `NanoCpus: 2` | Serialise work per task. Human-timed interaction is wall-clock bound, not CPU bound, so this is workable. |
 | Task-scoped network | The container reaches the internet only through the task's egress proxy. |
@@ -258,8 +258,9 @@ The image ships it only when built with `--build-arg UC_OCR_DEPS=1`, which adds
 The published release image is built with that argument; a local build without
 it returns no reading and the switchboard moves on, so the integration is inert
 rather than broken. `UC_OCR_MODEL_TYPE=lite` opts into RapidOCRLite's bundled
-weights, and `UC_OCR_TEXT_SCORE` / `UC_OCR_MIN_PANEL_VOTES` tune the engine and
-judge panel.
+weights, `UC_OCR_TEXT_SCORE` / `UC_OCR_MIN_PANEL_VOTES` tune the engine and
+judge panel, and `UC_OCR_ADJUDICATE=1` / `UC_OCR_REQUIRE_MODEL=1` opt into the
+adjudication and model-confirmed modes.
 
 ```sh
 docker build --build-arg UC_OCR_DEPS=1 -t artex-mcp-uc:local .
@@ -439,7 +440,9 @@ node scripts/residential-egress-proxy.js --port 8899 --host 172.17.0.1 \
 `EGRESS_UPSTREAM` carries the same value for a service unit. The listener
 forwards CONNECT tunnels and plain HTTP requests to the upstream with its own
 `Proxy-Authorization`, so the browser still sees an unauthenticated proxy on the
-Docker bridge gateway. A sticky residential line expires on its own schedule;
+Docker bridge gateway. Its startup egress report also goes through the upstream,
+so it reports the residential line rather than the VPS. A sticky residential
+line expires on its own schedule;
 when it does, write the new line to the upstream file and restart the listener.
 
 ### Free residential egress, without your own connection

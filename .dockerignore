@@ -4,4 +4,8 @@ target
 **/*.sqlite-journal
 **/*.sqlite-wal
 .github
+.artex-base
+docs
 scripts
+services
+skills

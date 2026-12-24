@@ -19,6 +19,7 @@ const WORKSPACE = process.env.PROBE_WORKSPACE || "/opt/artex/data/tasks/3";
 const TARGET = process.env.PROBE_TARGET || "https://uc-test.zero-api.dev/turnstile-invisible";
 const OUTDIR = process.env.PROBE_OUTDIR || "/workspace/.uc-mcp-probe";
 const CANDIDATES = JSON.parse(process.env.CANDIDATES || "[]");
+const HEADLESS = process.env.PROBE_HEADLESS === "1";
 
 if (CANDIDATES.length === 0) {
   console.error("CANDIDATES is empty; nothing to probe");
@@ -122,7 +123,7 @@ function runOne(candidate) {
 
         const launch = await call(
           "mcp_uc_browser_launch",
-          { target_url: TARGET, headless_mode: true, timeout_secs: 60, max_attempts: 1, egress_proxy: candidate },
+          { target_url: TARGET, headless_mode: HEADLESS, timeout_secs: 60, max_attempts: 1, egress_proxy: candidate },
           180000
         );
         if (!launch.session_id) {

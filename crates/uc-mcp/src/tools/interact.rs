@@ -11,10 +11,11 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use uc_browser::interaction::{focus_selector, move_mouse_stealth, scroll, type_text};
+use uc_browser::interaction::{move_mouse_stealth, scroll, type_text};
 use uc_browser::page::{press_key, KEY_ENTER};
 
 use crate::error::{ToolResult, UcMcpError};
+use crate::frame::{evaluate_in_frame, find_in_any_frame};
 use crate::session::BrowserSession;
 use crate::state::ServerState;
 use crate::tools::browser::note_call;
@@ -96,19 +97,40 @@ struct Target {
     height: f64,
 }
 
-/// Read an element's viewport rectangle.
+/// Read an element's viewport rectangle, adding same-origin iframe offsets.
 async fn element_rect(session: &mut uc_browser::CdpSession, selector: &str) -> ToolResult<Target> {
+    let located = find_in_any_frame(session, selector).await.ok_or_else(|| {
+        UcMcpError::InvalidArgument(format!(
+            "selector '{selector}' did not resolve in any frame"
+        ))
+    })?;
     let encoded = serde_json::to_string(selector)?;
     let script = format!(
         "(() => {{ const el = document.querySelector({encoded}); \
          if (!el) return null; \
          el.scrollIntoView({{block: 'center', inline: 'center'}}); \
          const rect = el.getBoundingClientRect(); \
-         return {{ x: rect.x, y: rect.y, width: rect.width, height: rect.height }}; }})()"
+         let x = rect.x; let y = rect.y; let win = window; let crossOrigin = false; \
+         while (win !== window.top) {{ \
+           let frameElement = null; \
+           try {{ frameElement = win.frameElement; }} catch (error) {{ crossOrigin = true; break; }} \
+           if (!frameElement) {{ crossOrigin = true; break; }} \
+           const frameRect = frameElement.getBoundingClientRect(); \
+           x += frameRect.x + frameElement.clientLeft; \
+           y += frameRect.y + frameElement.clientTop; win = win.parent; \
+         }} \
+         return {{ x, y, width: rect.width, height: rect.height, cross_origin: crossOrigin }}; }})()"
     );
-    let value = session.evaluate(&script, false).await.map_err(|error| {
-        UcMcpError::Browser(uc_browser::BrowserError::DevTools(error.to_string()))
-    })?;
+    let value = evaluate_in_frame(session, located.frame.as_ref(), &script)
+        .await
+        .map_err(|error| {
+            UcMcpError::Browser(uc_browser::BrowserError::DevTools(error.to_string()))
+        })?;
+    if value.get("cross_origin").and_then(Value::as_bool) == Some(true) {
+        return Err(UcMcpError::InvalidArgument(format!(
+            "selector '{selector}' is inside a cross-origin frame; use target_x and target_y"
+        )));
+    }
 
     let x = value.get("x").and_then(Value::as_f64);
     let y = value.get("y").and_then(Value::as_f64);
@@ -127,6 +149,47 @@ async fn element_rect(session: &mut uc_browser::CdpSession, selector: &str) -> T
             "selector '{selector}' did not resolve to a visible element"
         ))),
     }
+}
+
+/// Clear a field in the frame it lives in.
+async fn clear_in_frame(session: &mut uc_browser::CdpSession, selector: &str) -> ToolResult<bool> {
+    let located = find_in_any_frame(session, selector).await.ok_or_else(|| {
+        UcMcpError::InvalidArgument(format!(
+            "selector '{selector}' did not resolve in any frame"
+        ))
+    })?;
+    let encoded = serde_json::to_string(selector)?;
+    let script = format!(
+        "(() => {{ const el = document.querySelector({encoded}); \
+         if (!el) return false; el.value = ''; \
+         el.dispatchEvent(new Event('input', {{bubbles:true}})); return true; }})()"
+    );
+    let value = evaluate_in_frame(session, located.frame.as_ref(), &script)
+        .await
+        .map_err(|error| {
+            UcMcpError::Browser(uc_browser::BrowserError::DevTools(error.to_string()))
+        })?;
+    Ok(value == Value::Bool(true))
+}
+
+/// Focus a field in the frame it lives in.
+async fn focus_in_frame(session: &mut uc_browser::CdpSession, selector: &str) -> ToolResult<bool> {
+    let located = find_in_any_frame(session, selector).await.ok_or_else(|| {
+        UcMcpError::InvalidArgument(format!(
+            "selector '{selector}' did not resolve in any frame"
+        ))
+    })?;
+    let encoded = serde_json::to_string(selector)?;
+    let script = format!(
+        "(() => {{ const el = document.querySelector({encoded}); \
+         if (!el) return false; el.focus(); return true; }})()"
+    );
+    let value = evaluate_in_frame(session, located.frame.as_ref(), &script)
+        .await
+        .map_err(|error| {
+            UcMcpError::Browser(uc_browser::BrowserError::DevTools(error.to_string()))
+        })?;
+    Ok(value == Value::Bool(true))
 }
 
 /// Viewport size for picking a plausible cursor origin.
@@ -244,13 +307,9 @@ pub async fn interact_human(state: &ServerState, args: InteractHumanArgs) -> Too
                 .ok_or_else(|| UcMcpError::InvalidArgument("type needs a selector".to_string()))?;
 
             if args.clear_first {
-                uc_browser::page::clear_value(&mut session.cdp, selector)
-                    .await
-                    .map_err(|error| {
-                        UcMcpError::Browser(uc_browser::BrowserError::DevTools(error))
-                    })?;
+                clear_in_frame(&mut session.cdp, selector).await?;
             }
-            let focused = focus_selector(&mut session.cdp, selector).await?;
+            let focused = focus_in_frame(&mut session.cdp, selector).await?;
             if !focused {
                 return Err(UcMcpError::InvalidArgument(format!(
                     "selector '{selector}' could not be focused"
