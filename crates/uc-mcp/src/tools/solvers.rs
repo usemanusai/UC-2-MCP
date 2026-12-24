@@ -1,4 +1,4 @@
-//! The eight solver extensions in the UC-2 catalogue.
+//! The seven solver extensions in the UC-2 catalogue.
 //!
 //! UC-2 ships a curated set of Chrome Web Store solver extensions
 //! (`uc_env::solvers::SOLVERS`). This module exposes that catalogue as a tool,
@@ -325,25 +325,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_catalogue_has_eight_solvers() {
-        assert_eq!(solvers().len(), 8);
+    fn the_catalogue_has_seven_solvers() {
+        assert_eq!(solvers().len(), 7);
     }
 
     #[test]
-    fn every_family_except_hcaptcha_has_an_extension() {
+    fn every_family_without_an_extension_is_reported() {
         let mut uncovered = Vec::new();
         for kind in CaptchaKind::all() {
             if select_solver(*kind, None, None).is_none() {
                 uncovered.push(kind.as_str());
             }
         }
-        assert_eq!(uncovered, vec!["hcaptcha"]);
+        assert_eq!(uncovered, vec!["recaptcha", "hcaptcha"]);
     }
 
     #[test]
     fn selection_prefers_the_lowest_priority_number() {
-        let recaptcha = select_solver(CaptchaKind::Recaptcha, None, None).unwrap();
-        assert_eq!(recaptcha.slug, "raptor-recaptcha");
         let turnstile = select_solver(CaptchaKind::Turnstile, None, None).unwrap();
         assert_eq!(turnstile.slug, "raptor-turnstile");
         let slider = select_solver(CaptchaKind::Slider, None, None).unwrap();
@@ -354,10 +352,10 @@ mod tests {
     fn a_pinned_solver_must_handle_the_family() {
         assert!(select_solver(CaptchaKind::Recaptcha, None, Some("raptor-turnstile")).is_none());
         assert_eq!(
-            select_solver(CaptchaKind::Recaptcha, None, Some("raptor-recaptcha"))
+            select_solver(CaptchaKind::ImageText, None, Some("captcha-helper"))
                 .unwrap()
                 .slug,
-            "raptor-recaptcha"
+            "captcha-helper"
         );
     }
 
@@ -369,11 +367,11 @@ mod tests {
 
     #[test]
     fn storage_documents_are_emitted_for_a_configured_solver() {
-        let solver = solver_by_slug("raptor-recaptcha").unwrap();
+        let solver = solver_by_slug("raptor-turnstile").unwrap();
         let secrets = SolverSecrets::default();
         let documents = storage_for(solver, &secrets, None);
         assert_eq!(documents.len(), 1);
-        assert!(documents[0].values["settings"]["recaptcha_auto_solve"] == json!(true));
+        assert!(documents[0].values["settings"]["turnstile_auto_solve"] == json!(true));
     }
 
     #[test]
