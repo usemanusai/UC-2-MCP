@@ -114,7 +114,7 @@ function check(name, condition, detail) {
   const list = await send("tools/list", {});
   const tools = list.result.tools;
   check("tools/list returns tools", Array.isArray(tools) && tools.length > 0);
-  check("fourteen tools are registered", tools.length === 14, `got ${tools.length}`);
+  check("fifteen tools are registered", tools.length === 15, `got ${tools.length}`);
 
   const expected = [
     "mcp_uc_browser_launch",
