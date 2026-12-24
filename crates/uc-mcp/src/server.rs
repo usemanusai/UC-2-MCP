@@ -230,7 +230,7 @@ impl UcMcpServer {
 
     #[tool(
         name = "mcp_uc_list_solvers",
-        description = "Lists the eight Chrome Web Store solver extensions in the UC-2 catalogue with their CAPTCHA capabilities, host scopes, priority, and required credentials."
+        description = "Lists the seven Chrome Web Store solver extensions in the UC-2 catalogue with their CAPTCHA capabilities, host scopes, priority, and required credentials."
     )]
     async fn list_solvers(
         &self,
