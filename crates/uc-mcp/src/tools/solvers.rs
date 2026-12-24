@@ -311,6 +311,12 @@ pub async fn install_solvers(
     unpack_root: &Path,
     timeout_secs: u64,
 ) -> Vec<SolverInstall> {
+    // Installing is a network operation already, so the registry is merged in
+    // here too. A registry that cannot be reached leaves the built-in
+    // catalogue in place, which still installs the store and local records.
+    if !is_installed() {
+        let _ = install_configured_async().await;
+    }
     let mut results = Vec::with_capacity(slugs.len());
     for slug in slugs {
         let trimmed = slug.trim();

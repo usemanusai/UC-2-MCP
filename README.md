@@ -161,12 +161,14 @@ request there. `UC_SOLVER_REGISTRY` names the index (an HTTPS URL or a path) and
 reached is reported in the answer under `registry.error` and the built-in
 catalogue is used — a network failure never fails the call.
 
-`rea-extractor` is the local REA capture suite (v4.4.0)
-(`%USERPROFILE%\.mcp\rea-chrome-extension`, override with
-`UC_REA_EXTENSION_DIR`). It has no store package: `mcp_uc_seed_session` loads
-the directory in place, and its `chrome.storage.local` document carries the
-target host and path (`ucTargetHost`, `ucTargetPath`) so the capture run is
-scoped to the page under validation.
+`rea-extractor` is the REA capture suite (v4.4.0). It has no store listing: the
+registry publishes it as a hosted archive pinned by SHA-256, so
+`mcp_uc_seed_session` downloads it, refuses the bytes unless they hash to the
+pinned digest, and unpacks the zip. An operator working on the extension can
+still point `UC_REA_EXTENSION_DIR` at an unpacked directory and a `local`
+record loads it in place instead. Either way its `chrome.storage.local`
+document carries the target host and path (`ucTargetHost`, `ucTargetPath`) so
+the capture run is scoped to the page under validation.
 
 Credentials come from the environment (`UC_AI_PROVIDER`, `UC_AI_API_KEY`, ...)
 or from the `solver_secrets` argument, which overrides the environment per call.
