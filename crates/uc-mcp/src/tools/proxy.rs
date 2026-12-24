@@ -42,6 +42,24 @@ fn default_mode() -> String {
     "static".to_string()
 }
 
+/// Parse the documented mode names, rejecting anything else.
+fn parse_mode(raw: &str) -> Result<RotationMode, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "static" => Ok(RotationMode::Static),
+        "rotating" => Ok(RotationMode::Rotating),
+        other => Err(format!(
+            "mode must be 'static' or 'rotating' (got '{other}')"
+        )),
+    }
+}
+
+fn mode_name(mode: RotationMode) -> &'static str {
+    match mode {
+        RotationMode::Static => "static",
+        RotationMode::Rotating => "rotating",
+    }
+}
+
 /// Assess every proxy's ASN and residential status.
 ///
 /// `NetworkStealth::validate_ip_quality` holds a `&dyn AsnLookup` across an
@@ -78,7 +96,7 @@ async fn assess_proxies(proxies: Vec<String>, database: Option<String>) -> ToolR
 
 /// Configure the rotator and report the effective egress.
 pub async fn configure_proxy(state: &ServerState, args: ConfigureProxyArgs) -> ToolResult<Value> {
-    let mode = RotationMode::parse(&args.mode);
+    let mode = parse_mode(&args.mode).map_err(UcMcpError::InvalidArgument)?;
     let rotator = ProxyRotator::global();
 
     let mut rejected: Vec<Value> = Vec::new();
@@ -112,14 +130,8 @@ pub async fn configure_proxy(state: &ServerState, args: ConfigureProxyArgs) -> T
     };
 
     let mut quality: Vec<Value> = Vec::new();
-    let valid_for_asn: Vec<String> = args
-        .proxies
-        .iter()
-        .map(|raw| raw.trim().to_string())
-        .filter(|raw| !raw.is_empty() && validate_proxy(raw).is_some())
-        .collect();
-    if args.validate_asn && !valid_for_asn.is_empty() {
-        quality = assess_proxies(valid_for_asn, args.asn_database.clone()).await?;
+    if args.validate_asn && !usable.is_empty() {
+        quality = assess_proxies(usable.clone(), args.asn_database.clone()).await?;
         for entry in &mut quality {
             crate::redact::redact_value(entry);
         }
@@ -165,7 +177,7 @@ pub async fn configure_proxy(state: &ServerState, args: ConfigureProxyArgs) -> T
         .unwrap_or(false);
 
     Ok(json!({
-        "mode": mode.as_str(),
+        "mode": mode_name(mode),
         "accepted": accepted,
         "rejected": rejected,
         "loaded": rotator.is_loaded(),
@@ -186,6 +198,16 @@ mod tests {
         assert_eq!(RotationMode::parse("static"), RotationMode::Static);
         assert_eq!(RotationMode::parse("rotating"), RotationMode::Rotating);
         assert_eq!(RotationMode::parse("random"), RotationMode::Rotating);
+    }
+
+    #[test]
+    fn tool_modes_are_validated_and_rendered_as_documented() {
+        assert_eq!(parse_mode("static").unwrap(), RotationMode::Static);
+        assert_eq!(parse_mode(" ROTATING ").unwrap(), RotationMode::Rotating);
+        assert!(parse_mode("random").is_err());
+        assert!(parse_mode("").is_err());
+        assert_eq!(mode_name(RotationMode::Static), "static");
+        assert_eq!(mode_name(RotationMode::Rotating), "rotating");
     }
 
     #[test]

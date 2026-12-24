@@ -19,8 +19,8 @@ const SOCKET_TIMEOUT: Duration = Duration::from_secs(10);
 /// Screen geometry handed to Xvfb, matching a common desktop viewport.
 const SCREEN: &str = "1920x1080x24";
 
-/// The Xvfb child, kept alive for the life of the process.
-static XVFB: Mutex<Option<Child>> = Mutex::new(None);
+/// The Xvfb child and the display value it serves, kept alive for the process.
+static XVFB: Mutex<Option<(Child, String)>> = Mutex::new(None);
 
 /// Outcome of [`ensure_display`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,9 +55,9 @@ pub fn ensure_display() -> Result<Display, String> {
     let mut guard = XVFB
         .lock()
         .map_err(|_| "display lock poisoned".to_string())?;
-    if let Some(child) = guard.as_mut() {
+    if let Some((child, value)) = guard.as_mut() {
         if let Ok(None) = child.try_wait() {
-            let value = format!(":{FIRST_DISPLAY}");
+            let value = value.clone();
             std::env::set_var("DISPLAY", &value);
             return Ok(Display::Started(value));
         }
@@ -84,7 +84,7 @@ pub fn ensure_display() -> Result<Display, String> {
     while Instant::now() < deadline {
         if socket.exists() {
             std::env::set_var("DISPLAY", &value);
-            *guard = Some(child);
+            *guard = Some((child, value.clone()));
             return Ok(Display::Started(value));
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -102,7 +102,7 @@ pub fn ensure_display() -> Result<Display, String> {
 /// Stop the Xvfb child started by this process, if any.
 pub fn shutdown_display() {
     if let Ok(mut guard) = XVFB.lock() {
-        if let Some(mut child) = guard.take() {
+        if let Some((mut child, _)) = guard.take() {
             let _ = child.kill();
             let _ = child.wait();
         }

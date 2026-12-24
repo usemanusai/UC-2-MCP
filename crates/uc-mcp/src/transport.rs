@@ -4,7 +4,7 @@
 //! HTTP for containerised ones, so both are served from the same state: a
 //! browser launched over one transport is visible to calls arriving on the other.
 
-use std::net::SocketAddr;
+use std::net::{Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -34,12 +34,46 @@ pub fn allowed_hosts_for(bind: &str, port: u16) -> Vec<String> {
         "localhost".to_string(),
         "127.0.0.1".to_string(),
         "::1".to_string(),
+        "[::1]".to_string(),
+        format!("[::1]:{port}"),
     ];
-    if !hosts.iter().any(|host| host == trimmed) {
-        hosts.push(trimmed.to_string());
+    let bare = trimmed.trim_start_matches('[').trim_end_matches(']');
+    if !hosts.iter().any(|host| host == bare) {
+        hosts.push(bare.to_string());
     }
-    hosts.push(format!("{trimmed}:{port}"));
+    if is_ipv6_literal(bare) {
+        let bracketed = format!("[{bare}]");
+        if !hosts.iter().any(|host| host == &bracketed) {
+            hosts.push(bracketed);
+        }
+    }
+    let with_port = host_with_port(bare, port);
+    if !hosts.iter().any(|host| host == &with_port) {
+        hosts.push(with_port);
+    }
     hosts
+}
+
+fn is_ipv6_literal(host: &str) -> bool {
+    host.parse::<Ipv6Addr>().is_ok()
+}
+
+fn host_with_port(host: &str, port: u16) -> String {
+    if is_ipv6_literal(host) {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+/// Format a bind host and port as a socket address, bracketing IPv6 literals.
+pub fn bind_address(bind: &str, port: u16) -> Result<SocketAddr, String> {
+    let trimmed = bind.trim();
+    let bare = trimmed.trim_start_matches('[').trim_end_matches(']');
+    let candidate = host_with_port(bare, port);
+    candidate
+        .parse()
+        .map_err(|_| format!("invalid bind address '{candidate}'"))
 }
 
 /// Serve MCP over STDIO until the client closes the pipe.
@@ -61,9 +95,7 @@ pub async fn serve_stdio(state: Arc<ServerState>) -> anyhow::Result<()> {
 
 /// Serve MCP over Streamable HTTP until the process is stopped.
 pub async fn serve_http(state: Arc<ServerState>, bind: &str, port: u16) -> anyhow::Result<()> {
-    let address: SocketAddr = format!("{bind}:{port}")
-        .parse()
-        .with_context(|| format!("invalid bind address '{bind}:{port}'"))?;
+    let address = bind_address(bind, port).map_err(anyhow::Error::msg)?;
 
     let factory_state = Arc::clone(&state);
     let mut http_config = StreamableHttpServerConfig::default();
@@ -129,6 +161,26 @@ mod tests {
     fn a_wildcard_bind_allows_any_host() {
         assert!(allowed_hosts_for("0.0.0.0", 8790).is_empty());
         assert!(allowed_hosts_for("::", 8790).is_empty());
+    }
+
+    #[test]
+    fn ipv6_binds_are_bracketed_in_socket_and_host_forms() {
+        assert_eq!(
+            bind_address("::1", 8790).unwrap(),
+            "[::1]:8790".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            bind_address("::", 8790).unwrap(),
+            "[::]:8790".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            bind_address("[::1]", 8790).unwrap(),
+            "[::1]:8790".parse::<SocketAddr>().unwrap()
+        );
+        let hosts = allowed_hosts_for("::1", 8790);
+        assert!(hosts.contains(&"[::1]:8790".to_string()));
+        let hosts = allowed_hosts_for("2001:db8::1", 8790);
+        assert!(hosts.contains(&"[2001:db8::1]:8790".to_string()));
     }
 
     #[test]

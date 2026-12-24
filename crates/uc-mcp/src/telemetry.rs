@@ -20,6 +20,9 @@ use crate::error::{ToolResult, UcMcpError};
 /// Table holding one row per tool call.
 pub const TOOL_CALL_TABLE: &str = "uc_mcp_tool_calls";
 
+/// Longest string kept in a telemetry detail payload.
+const MAX_DETAIL_STRING: usize = 4096;
+
 /// Schema for the telemetry table.
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS uc_mcp_tool_calls (\
      id INTEGER PRIMARY KEY AUTOINCREMENT,\
@@ -149,6 +152,7 @@ impl TelemetryStore {
     /// Append one record.
     pub async fn record(&self, record: &ToolCallRecord) -> ToolResult<()> {
         let mut detail_value = record.detail.clone();
+        sanitize_detail(&mut detail_value);
         crate::redact::redact_value(&mut detail_value);
         let detail = serde_json::to_string(&detail_value)?;
         let params = [
@@ -251,16 +255,14 @@ impl TelemetryStore {
             } else {
                 output.to_path_buf()
             };
-            // The reporting exporter reads the table straight from SQLite; a
-            // session filter therefore exports the whole table and the caller
-            // filters on `session_id` in the CSV.
-            let written =
-                uc_reporting::csv_export::export_table_to_csv(&self.path, TOOL_CALL_TABLE, &path)?;
-            if !written {
-                return Err(UcMcpError::InvalidArgument(format!(
-                    "no rows to export from {TOOL_CALL_TABLE}"
-                )));
+            let rows = self.csv_rows(session_id).await?;
+            let mut csv = String::from("id,session_id,tool,ok,duration_ms,detail,recorded_at\r\n");
+            for row in &rows {
+                let fields: Vec<String> = row.iter().map(|field| csv_field(field)).collect();
+                csv.push_str(&fields.join(","));
+                csv.push_str("\r\n");
             }
+            std::fs::write(&path, csv)?;
             csv_path = Some(path.display().to_string());
         }
 
@@ -282,6 +284,88 @@ impl TelemetryStore {
             captcha_stats,
             database: self.path.display().to_string(),
         })
+    }
+}
+
+impl TelemetryStore {
+    async fn csv_rows(&self, session_id: Option<&str>) -> ToolResult<Vec<Vec<String>>> {
+        let (sql, params) = match session_id {
+            Some(id) => (
+                "SELECT id, session_id, tool, ok, duration_ms, detail, recorded_at \
+                 FROM uc_mcp_tool_calls WHERE session_id = ?1 ORDER BY id ASC",
+                vec![SqlParam::Text(id.to_string())],
+            ),
+            None => (
+                "SELECT id, session_id, tool, ok, duration_ms, detail, recorded_at \
+                 FROM uc_mcp_tool_calls ORDER BY id ASC",
+                Vec::new(),
+            ),
+        };
+        let rows = self.pool.execute(sql, &params).await?;
+        let mut rendered = Vec::with_capacity(rows.len());
+        for row in rows {
+            rendered.push(vec![
+                row.get("id")
+                    .and_then(Value::as_i64)
+                    .map(|value| value.to_string())
+                    .unwrap_or_default(),
+                row.get_str("session_id").unwrap_or_default(),
+                row.get_str("tool").unwrap_or_default(),
+                row.get("ok")
+                    .and_then(Value::as_i64)
+                    .map(|value| if value != 0 { "1" } else { "0" }.to_string())
+                    .unwrap_or_default(),
+                row.get("duration_ms")
+                    .and_then(Value::as_f64)
+                    .map(|value| format!("{value:?}"))
+                    .unwrap_or_default(),
+                row.get_str("detail").unwrap_or_default(),
+                row.get_str("recorded_at").unwrap_or_default(),
+            ]);
+        }
+        Ok(rendered)
+    }
+}
+
+/// Remove bulky or binary payloads before a detail is persisted.
+fn sanitize_detail(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, entry) in map.iter_mut() {
+                if key == "image_base64" {
+                    if let Some(text) = entry.as_str() {
+                        *entry = Value::String(format!(
+                            "<omitted from telemetry: {} base64 chars>",
+                            text.len()
+                        ));
+                    }
+                    continue;
+                }
+                sanitize_detail(entry);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                sanitize_detail(item);
+            }
+        }
+        Value::String(text) if text.len() > MAX_DETAIL_STRING => {
+            let mut cut = MAX_DETAIL_STRING;
+            while !text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            let omitted = text.len() - cut;
+            *text = format!("{}… (truncated, {omitted} chars omitted)", &text[..cut]);
+        }
+        _ => {}
+    }
+}
+
+fn csv_field(field: &str) -> String {
+    if field.contains([',', '"', '\r', '\n']) {
+        format!("\"{}\"", field.replace('"', "\"\""))
+    } else {
+        field.to_string()
     }
 }
 
@@ -362,6 +446,86 @@ mod tests {
         let document: Value = serde_json::from_slice(&std::fs::read(&output).unwrap()).unwrap();
         assert_eq!(document["row_count"], 1);
         assert_eq!(document["calls"][0]["tool"], "mcp_uc_interact_human");
+    }
+
+    #[tokio::test]
+    async fn csv_export_respects_the_session_filter_and_handles_empty_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TelemetryStore::open(dir.path().join("telemetry.sqlite"))
+            .await
+            .unwrap();
+        store
+            .record(&ToolCallRecord::new(
+                "s1",
+                "mcp_uc_browser_launch",
+                true,
+                1.0,
+                serde_json::json!({}),
+            ))
+            .await
+            .unwrap();
+        store
+            .record(&ToolCallRecord::new(
+                "s2",
+                "mcp_uc_locate_element",
+                false,
+                2.0,
+                serde_json::json!({"tier": 3}),
+            ))
+            .await
+            .unwrap();
+
+        let filtered = dir.path().join("filtered.csv");
+        let report = store
+            .export(Some("s2"), &filtered, ExportFormat::Csv, false)
+            .await
+            .unwrap();
+        assert_eq!(report.rows, 1);
+        let text = std::fs::read_to_string(&filtered).unwrap();
+        assert!(text.starts_with("id,session_id,tool,ok,duration_ms,detail,recorded_at\r\n"));
+        assert!(text.contains("s2,mcp_uc_locate_element,0"));
+        assert!(!text.contains("s1"));
+
+        let empty = dir.path().join("empty.csv");
+        let report = store
+            .export(Some("missing"), &empty, ExportFormat::Csv, false)
+            .await
+            .unwrap();
+        assert_eq!(report.rows, 0);
+        let text = std::fs::read_to_string(&empty).unwrap();
+        assert_eq!(
+            text,
+            "id,session_id,tool,ok,duration_ms,detail,recorded_at\r\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn telemetry_detail_omits_screenshots_and_truncates_long_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TelemetryStore::open(dir.path().join("telemetry.sqlite"))
+            .await
+            .unwrap();
+        let long_text = "x".repeat(MAX_DETAIL_STRING + 100);
+        store
+            .record(&ToolCallRecord::new(
+                "s1",
+                "mcp_uc_screenshot",
+                true,
+                1.0,
+                serde_json::json!({
+                    "image_base64": "a".repeat(100_000),
+                    "text": long_text,
+                }),
+            ))
+            .await
+            .unwrap();
+        let rows = store.rows(None).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        let image = rows[0].detail["image_base64"].as_str().unwrap();
+        assert!(image.starts_with("<omitted from telemetry: 100000 base64 chars>"));
+        let text = rows[0].detail["text"].as_str().unwrap();
+        assert!(text.ends_with("chars omitted)"));
+        assert!(text.len() < MAX_DETAIL_STRING + 100);
     }
 
     #[test]

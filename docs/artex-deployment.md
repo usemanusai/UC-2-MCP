@@ -173,8 +173,11 @@ deliberately omits `ALL_PROXY`, because Chromium prefers `all_proxy` and cannot
 parse the `socks5h` scheme it carries.
 
 The bridge spawns the server with the container environment plus the profile
-environment, so `HTTP_PROXY` is visible to `uc-mcp`. The server resolves its
-egress proxy in this order:
+environment, so `HTTP_PROXY` is visible to `uc-mcp`. At launch, an explicit
+`egress_proxy` argument that differs from the default wins (an empty value
+disables the proxy); otherwise the runtime override set by
+`mcp_uc_configure_proxy` wins, then the rotator list loaded by that tool, then
+the environment resolution below:
 
 1. `ARTEX_EGRESS_PROXY_URL`, when set explicitly
 2. `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY`, `http_proxy`
@@ -184,6 +187,12 @@ Inside a task container the second step wins, so every launch binds the task's
 own proxy without per-task configuration. Evidence then lands in that task's
 recording proxy and binds to its exploration graph.
 
+The optional `services/egress-mesh/mesh_bridge.py` helper pulls a scraped proxy
+pool, filters hosting ASNs, probes real page loads and Cloudflare clearance
+through `probe_clearance.mjs`, and serves the survivors in
+`mcp_uc_configure_proxy` shape at `/api/egress/configure-proxy-args`. It never
+uses the operator's own connection as egress.
+
 Chrome bypasses loopback implicitly, but the CDP client does not: with
 `HTTP_PROXY` set, reqwest routed the DevTools request to `127.0.0.1:9222`
 through the proxy and the launch failed with `cdp error in connect: HTTP error:
@@ -192,12 +201,13 @@ startup, preserving any entries already there.
 
 ### Solver extensions
 
-The six Chrome Web Store resolvers plus the REA capture suite are the solving
-path. `mcp_uc_seed_session` with `solver_slugs` merges the external registry
-first; it downloads each store CRX from the Chrome Web Store and the hosted
-`rea-extractor` archive, refuses the archive unless its bytes hash to the pinned
-SHA-256, unpacks each one, injects the force-on settings and pins it in the
-profile. A `local` record still loads in place from `UC_REA_EXTENSION_DIR`
+The six Chrome Web Store resolvers are the solving path; the REA capture suite
+is loaded alongside them for the fourth locator tier and live-selector bridge,
+not as a CAPTCHA solver. `mcp_uc_seed_session` with `solver_slugs` merges the
+external registry first; it downloads each store CRX from the Chrome Web Store
+and the hosted `rea-extractor` archive, refuses the archive unless its bytes
+hash to the pinned SHA-256, unpacks each one, injects the force-on settings and
+pins it in the profile. A `local` record still loads in place from `UC_REA_EXTENSION_DIR`
 (default `%USERPROFILE%\.mcp\rea-chrome-extension`);
 `mcp_uc_browser_launch` loads the unpacked directories;
 `mcp_uc_resolve_challenge` with `resolution: "extension"` activates the matching
@@ -245,8 +255,11 @@ with a second panel of different renderings, and returns the text.
 
 The image ships it only when built with `--build-arg UC_OCR_DEPS=1`, which adds
 `rapidocr` and `onnxruntime` to `/opt/uc-ocr/venv` (a few hundred megabytes).
-Without them the tier returns no reading and the switchboard moves on, so the
-integration is inert rather than broken.
+The published release image is built with that argument; a local build without
+it returns no reading and the switchboard moves on, so the integration is inert
+rather than broken. `UC_OCR_MODEL_TYPE=lite` opts into RapidOCRLite's bundled
+weights, and `UC_OCR_TEXT_SCORE` / `UC_OCR_MIN_PANEL_VOTES` tune the engine and
+judge panel.
 
 ```sh
 docker build --build-arg UC_OCR_DEPS=1 -t artex-mcp-uc:local .
@@ -465,9 +478,9 @@ node scripts/residential-egress-proxy.js --port 8899 --host 172.17.0.1 \
 ```
 
 `mode: "rotating"` picks a different entry per request; `static` keeps insertion
-order. `validate_asn` probes each entry's ASN and reports whether it is
-residential, which is the check that matters — a provider's "residential" pool
-can still hand out hosting ranges.
+order, and any other mode is rejected. `validate_asn` probes each usable entry's
+ASN and reports whether it is residential, which is the check that matters — a
+provider's "residential" pool can still hand out hosting ranges.
 
 For a sticky session across a login flow, most providers encode the session in
 the password field (`session-abc123`), so keep `mode: "static"` and one entry,
@@ -488,20 +501,24 @@ leaves the extension resolvers that need no secrets — `raptor-turnstile`,
 For the provider API path, pass `api_key` in the `mcp_uc_resolve_challenge`
 call; for a BYOK solver, pass `solver_secrets` in the same call. Both are tool
 arguments, not profile environment, so the runner's name filter does not see
-them. Alternatively bake the key into an image layer you control. Do not put it
-in the profile JSON.
+them. Provider names are validated (`capsolver`, `2captcha`, `anticaptcha`,
+`local`); `local` has no API client and skips the provider path, so use
+`resolution: "ocr"` for local OCR. Alternatively bake the key into an image
+layer you control. Do not put it in the profile JSON.
 
-`UC_SETTINGS_PATH` (or `--settings`) loads the UC-2 settings document and applies
-only the fields that map onto this server's runtime: the first OpenRouter key
-(`OPENROUTER_API_KEY`), the Claude proxy URL and model (`ANTHROPIC_BASE_URL`,
-`CLAUDE_PROXY_MODEL`), and the proxy list when proxies are enabled in the settings. It
-does not supply `UC_CAPTCHA_API_KEY` or `UC_AI_API_KEY`.
+`UC_SETTINGS_PATH` (or `--settings`) loads the UC-2 settings document, either
+plain JSON or the GUI's encrypted envelope, and applies only the fields that map
+onto this server's runtime: the first OpenRouter key (`OPENROUTER_API_KEY`), the
+Claude proxy URL and model (`ANTHROPIC_BASE_URL`, `CLAUDE_PROXY_MODEL`), and the
+proxy list when proxies are enabled in the settings. It does not supply
+`UC_CAPTCHA_API_KEY` or `UC_AI_API_KEY`.
 
 ## 6. Verify
 
 Start a task and call `mcp_uc_list_sessions` with `include_config: true`. It
-reports the resolved profile root, telemetry database, and egress proxy, which is
-the fastest way to confirm the container wiring:
+reports the resolved Chrome binary, profile root, telemetry database, egress
+proxy, settings path, and tool timeout, which is the fastest way to confirm the
+container wiring:
 
 ```json
 {
@@ -509,7 +526,11 @@ the fastest way to confirm the container wiring:
   "config": {
     "profile_root": "/workspace/.uc-mcp/profiles",
     "telemetry_db": "/workspace/.uc-mcp/telemetry.sqlite",
-    "egress_proxy": "http://artex-proxy-<task>:3128"
+    "egress_proxy": "http://artex-proxy-<task>:3128",
+    "chrome_binary": "/usr/bin/google-chrome-stable",
+    "chrome_binary_error": null,
+    "settings_path": null,
+    "tool_timeout_secs": 300
   }
 }
 ```

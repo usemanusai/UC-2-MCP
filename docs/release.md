@@ -19,9 +19,10 @@ The tag must match the `uc-mcp` crate version in `Cargo.toml`
 The workflow does the rest:
 
 1. **verify** — checks the tag against the crate version, then runs
-   `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, the STDIO
-   conformance smoke test, the HTTP transport and CLI checks, the browser
-   end-to-end pass, and the solver-extension end-to-end pass.
+   `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, the egress
+   bridge Python tests, the STDIO conformance smoke test, the HTTP transport and
+   CLI checks, the browser end-to-end pass, and the solver-extension end-to-end
+   pass.
 2. **publish** — builds the ARTEX-RAVERSE MCP runtime base from the commit in
    `ARTEX_RAVERSE_REF`, builds this image on top of it with `UC_OCR_DEPS=1`,
    pushes `ghcr.io/usemanusai/uc-2-mcp` with the version, `major.minor`,
@@ -65,11 +66,11 @@ inside a real task.
 
 ## Pre-release checks that CI does not cover
 
-CI runs the unit tests, the MCP conformance smoke test, the HTTP transport and
-CLI checks, a headless browser end-to-end pass, the solver-extension end-to-end
-pass (which downloads the Raptor Turnstile and Captcha Helper packages from the
-Chrome Web Store), and a container image build with the OCR tier. It does not
-exercise:
+CI runs the unit tests, the egress bridge Python tests, the MCP conformance
+smoke test, the HTTP transport and CLI checks, a headless browser end-to-end
+pass, the solver-extension end-to-end pass (which downloads the Raptor Turnstile
+and Captcha Helper packages from the Chrome Web Store), and a container image
+build with the OCR tier. It does not exercise:
 
 - a real ARTEX task container (the bridge, the egress proxy, the read-only
   rootfs),

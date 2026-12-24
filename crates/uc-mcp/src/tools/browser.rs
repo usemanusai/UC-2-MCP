@@ -22,7 +22,9 @@ use uc_personas::StealthPersonaGenerator;
 
 use crate::config::ensure_dir;
 use crate::error::{ToolResult, UcMcpError};
-use crate::session::{BrowserSession, SessionHandle};
+use crate::session::{
+    validate_profile_directory, validate_session_id, BrowserSession, SessionHandle,
+};
 use crate::state::ServerState;
 
 /// Default debugging port from the tool contract.
@@ -222,10 +224,15 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
 
     let chrome_binary = resolve_chrome_binary(state)?;
     let mut rng = StdRng::seed_from_u64(args.persona_seed.unwrap_or_else(rand::random));
-    let session_id = args
-        .session_id
-        .clone()
-        .unwrap_or_else(|| new_session_id(&mut rng));
+    let session_id = match args.session_id.as_deref() {
+        Some(raw) => validate_session_id(raw).map_err(UcMcpError::InvalidArgument)?,
+        None => new_session_id(&mut rng),
+    };
+    if state.sessions.contains(&session_id).await {
+        return Err(UcMcpError::InvalidArgument(format!(
+            "session id '{session_id}' is already registered"
+        )));
+    }
 
     let profile_dir = match &args.profile_path {
         Some(path) if !path.trim().is_empty() => PathBuf::from(path),
@@ -233,11 +240,12 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
     };
     ensure_dir(&profile_dir)?;
 
-    let profile_directory = args
-        .profile_directory
-        .clone()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| "Default".to_string());
+    let profile_directory = match args.profile_directory.as_deref() {
+        Some(value) if !value.trim().is_empty() => {
+            validate_profile_directory(value).map_err(UcMcpError::InvalidArgument)?
+        }
+        _ => "Default".to_string(),
+    };
 
     let default_proxy = default_egress_proxy();
     let (egress_proxy, proxy_source) = if args.egress_proxy.trim().is_empty() {
@@ -675,11 +683,17 @@ pub async fn list_sessions(state: &ServerState, args: ListSessionsArgs) -> ToolR
         "sessions": summaries,
     });
     if args.include_config {
+        let (chrome_binary, chrome_binary_error) = match resolve_chrome_binary(state) {
+            Ok(path) => (Some(path.display().to_string()), None),
+            Err(error) => (None, Some(error.to_string())),
+        };
         payload["config"] = json!({
             "profile_root": state.config.profile_root.display().to_string(),
             "telemetry_db": state.config.telemetry_db.display().to_string(),
             "egress_proxy": state.egress_proxy().await.as_deref().map(crate::redact::redact_url),
             "settings_path": state.config.settings_path.as_ref().map(|path| path.display().to_string()),
+            "chrome_binary": chrome_binary,
+            "chrome_binary_error": chrome_binary_error,
             "tool_timeout_secs": state.config.tool_timeout.as_secs(),
         });
     }

@@ -23,7 +23,7 @@ Real Chrome, human-shaped input, patched fingerprints, and a challenge resolver 
 - **Fingerprint patches.** Rewrites `navigator`, WebGL, canvas and audio surfaces before the page's own scripts run.
 - **Human-shaped input.** Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling, drawn from a 200-personality catalogue.
 - **Element resolution that survives redesigns.** Explicit selector, then a 9,936-selector heuristic corpus, then DOM tree search, then the REA extension's live selector map.
-- **Challenges with a paper trail.** In-browser solving, a local CPU OCR tier for text CAPTCHAs, six Chrome Web Store resolvers plus the REA capture suite, a Claude proxy bridge health probe, then provider APIs — each path reports its own outcome, and the outcome is read back from the page rather than taken from the solver's word.
+- **Challenges with a paper trail.** In-browser solving, a local CPU OCR tier for text CAPTCHAs, six Chrome Web Store resolvers (the REA capture suite is loaded for locator capture, not CAPTCHA solving), a Claude proxy bridge health probe, then provider APIs — each path reports its own outcome, and the outcome is read back from the page rather than taken from the solver's word.
 - **Egress control.** Proxy rotation, residential ASN validation, and a per-task recording proxy.
 - **Evidence.** PNG screenshots and a SQLite tool-call ledger, exportable as JSON or CSV.
 - **No reimplementation.** Every tool delegates to an existing [UC-2](https://github.com/usemanusai/UC-2) crate and adds only the MCP surface: typed JSON schemas, session lifetime, and telemetry.
@@ -92,7 +92,7 @@ The lab, with the target pages these clips run against:
 | **Fingerprint patches** | Rewrites `navigator`, WebGL, canvas and audio surfaces before the page's own scripts run. |
 | **Human-shaped input** | Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling, drawn from a 200-personality catalogue. |
 | **Element resolution that survives redesigns** | Explicit selector, then a 9,936-selector heuristic corpus, then DOM tree search, then the REA extension's live selector map. |
-| **Challenge handling with a paper trail** | In-browser solving, a local CPU OCR tier for text CAPTCHAs, six Chrome Web Store resolvers plus the REA capture suite, a Claude proxy bridge health probe, then provider APIs — each path reports its own outcome. |
+| **Challenge handling with a paper trail** | In-browser solving, a local CPU OCR tier for text CAPTCHAs, six Chrome Web Store resolvers (the REA capture suite is for locator capture, not CAPTCHA solving), a Claude proxy bridge health probe, then provider APIs — each path reports its own outcome. |
 | **Egress control** | Proxy rotation, residential ASN validation, and a per-task recording proxy. |
 | **Evidence** | PNG screenshots and a SQLite tool-call ledger, exportable as JSON or CSV. |
 
@@ -106,7 +106,7 @@ The lab, with the target pages these clips run against:
 | `mcp_uc_extract_accessibility_tree` | Returns the page's accessibility node graph. |
 | `mcp_uc_interact_human` | Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling. |
 | `mcp_uc_resolve_challenge` | In-browser solving, the local CPU OCR tier, the solver extensions, the Claude proxy bridge health probe, then provider APIs. |
-| `mcp_uc_configure_proxy` | Loads and rotates proxies, validates residential ASN quality, reports the egress binding. Rejects credentialed entries; chain through `scripts/residential-egress-proxy.js --allow-no-auth --upstream`. |
+| `mcp_uc_configure_proxy` | Loads and rotates proxies (`mode` must be `static` or `rotating`), validates residential ASN quality, reports the egress binding. Rejects credentialed entries; chain through `scripts/residential-egress-proxy.js --allow-no-auth --upstream`. |
 | `mcp_uc_seed_session` | Writes Chrome `Preferences`, downloads and installs solver packages, prepares an isolated profile. |
 | `mcp_uc_list_solvers` | Lists the solver extensions with their capabilities, host scopes, and required credentials. Merges the external registry over the built-in catalogue once per process and reports whether that succeeded. |
 | `mcp_uc_capture_page_evidence` | Asks the REA extension for the login form's six-strategy selectors and the passive anti-bot verdict, as one evidence record. `include_snapshot` adds the page's `innerHTML`/`outerHTML`, visible text, every form, storage key names, resource hosts, and a post-login verdict. |
@@ -114,7 +114,7 @@ The lab, with the target pages these clips run against:
 | `mcp_uc_navigate` | Navigates and waits for `readyState === "complete"`. |
 | `mcp_uc_screenshot` | Captures a PNG inline or to disk for evidence binding; `full_page` captures the full scrollable page. |
 | `mcp_uc_browser_close` | Terminates one session or all of them. |
-| `mcp_uc_list_sessions` | Lists live sessions, ports, profiles, and call counts. |
+| `mcp_uc_list_sessions` | Lists live sessions, ports, profiles, and call counts; `include_config` adds the resolved Chrome binary, profile root, telemetry database, egress proxy, settings path, and tool timeout. |
 
 Every tool delegates to an existing UC-2 crate and adds only the MCP surface:
 typed JSON schemas, session lifetime, and telemetry. No browser logic, selector
@@ -122,7 +122,7 @@ corpus, or interaction model is reimplemented here.
 
 ## Solver extensions
 
-UC-2 ships a curated catalogue of six Chrome Web Store resolvers plus the local
+UC-2 ships a curated catalogue of six Chrome Web Store resolvers plus the
 REA capture suite (`uc_env::solvers::SOLVERS`). `mcp_uc_list_solvers` exposes it,
 `mcp_uc_seed_session` downloads and installs packages, and
 `mcp_uc_resolve_challenge` activates one through the `Extensions` CDP domain.
@@ -230,7 +230,9 @@ MCP calls are independent messages, so a launched browser has to outlive the
 `tools/call` that started it. `mcp_uc_browser_launch` returns a `session_id`;
 every other tool accepts it and falls back to the most recently launched session
 when it is omitted. Single-browser workers stay free of bookkeeping, and
-concurrent sessions still work.
+concurrent sessions still work. Caller-supplied `session_id` and
+`profile_directory` values must be single safe path components; duplicate
+session ids are rejected before Chrome launches.
 
 ```mermaid
 flowchart LR
@@ -278,7 +280,7 @@ passes configuration through the `env` block of its `mcp_servers` row.
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
-| `UC_SETTINGS_PATH` | unset | UC-2 settings document. Applies the OpenRouter key (`OPENROUTER_API_KEY`) and Claude proxy URL/model (`ANTHROPIC_BASE_URL`, `CLAUDE_PROXY_MODEL`) when the matching environment variables are unset, and loads the proxy list when proxies are enabled in the settings. `--settings` overrides the path. |
+| `UC_SETTINGS_PATH` | unset | UC-2 settings document, either plain JSON or the GUI's encrypted envelope. Applies the OpenRouter key (`OPENROUTER_API_KEY`) and Claude proxy URL/model (`ANTHROPIC_BASE_URL`, `CLAUDE_PROXY_MODEL`) when the matching environment variables are unset, and loads the proxy list when proxies are enabled in the settings. `--settings` overrides the path. |
 | `UC_DATA_DIR` | platform data dir | Base directory for the telemetry database and profiles. |
 | `ARTEX_EGRESS_PROXY_URL` | unset | Explicit egress proxy. When unset, `HTTPS_PROXY`/`HTTP_PROXY` are used, then `http://artex-egress-proxy:8788`. |
 | `HTTPS_PROXY`, `HTTP_PROXY` | unset | Task-scoped proxy exported by ARTEX; `HTTPS_PROXY` wins over `HTTP_PROXY`. |
@@ -299,6 +301,9 @@ passes configuration through the `env` block of its `mcp_servers` row.
 | `UC_OCR_VOTE_SHARE` | `0.85` | Confidence share the leading text must exceed. |
 | `UC_OCR_VERIFY` | on | `0` skips the confirming cross-check panel. |
 | `UC_OCR_VERIFY_SHARE` | `0.85` | Confidence share the confirming panel must exceed. |
+| `UC_OCR_MODEL_TYPE` | unset | `lite` selects RapidOCRLite's bundled weights (OpenRAIL-M; explicit opt-in). |
+| `UC_OCR_TEXT_SCORE` | `0.0` | Engine-side box score floor. |
+| `UC_OCR_MIN_PANEL_VOTES` | `2` | Judges that must back the answer. |
 | `UC_CAPTCHA_SERVICE` | `capsolver` | Default challenge provider. |
 | `UC_CAPTCHA_API_KEY` | unset | Provider API key. |
 | `UC_SOLVER_REGISTRY` | published registry URL | Solver index URL or path. |
@@ -330,11 +335,19 @@ passes configuration through the `env` block of its `mcp_servers` row.
 - **The local OCR tier needs its Python dependencies.** Without `rapidocr`
   *and* `onnxruntime` installed it reports no reading and the switchboard falls
   through to the next path.
+- **Iframe interaction is coordinate-based.** `mcp_uc_locate_element` searches
+  every frame and reports the frame path, but `frame_path` is advisory and
+  selector-based `mcp_uc_interact_human` actions target the main document. For an
+  element inside an iframe, use the reported frame and click by `target_x` /
+  `target_y`.
 - **Provider solving needs a key.** The `provider` path is inert without
   `UC_CAPTCHA_API_KEY` or the `api_key` argument to `mcp_uc_resolve_challenge`.
-  ARTEX's runner profile rejects credential-shaped environment names, so pass
-  `api_key` per call (or bake the key into an image layer). BYOK solver
-  credentials use `solver_secrets` the same way.
+  Provider names are validated (`capsolver`, `2captcha`, `anticaptcha`,
+  `local`); `local` has no API client and skips the provider path, so use
+  `resolution: "ocr"` for local OCR. ARTEX's runner profile rejects
+  credential-shaped environment names, so pass `api_key` per call (or bake the
+  key into an image layer). BYOK solver credentials use `solver_secrets` the
+  same way.
 
 ## Deploying into ARTEX
 
@@ -386,8 +399,11 @@ Three constraints shape the deployment:
 
 ARTEX exports the task's scoped proxy as `HTTP_PROXY`/`HTTPS_PROXY` and omits
 `ALL_PROXY`, because Chromium prefers `all_proxy` and cannot parse the `socks5h`
-scheme it carries. The bridge passes the container environment through, so the
-server resolves its egress proxy in this order:
+scheme it carries. The bridge passes the container environment through. At
+launch, an explicit `egress_proxy` argument that differs from the default wins
+(an empty value disables the proxy); otherwise the runtime override set by
+`mcp_uc_configure_proxy` wins, then the rotator list loaded by that tool, then
+the environment resolution below:
 
 1. `ARTEX_EGRESS_PROXY_URL`, when set explicitly
 2. `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY`, `http_proxy`
@@ -395,6 +411,12 @@ server resolves its egress proxy in this order:
 
 Inside a task container the second step wins, so every launch binds that task's
 own proxy and its evidence lands in the right recording proxy.
+
+The optional `services/egress-mesh/mesh_bridge.py` helper pulls a scraped proxy
+pool, filters hosting ASNs, probes real page loads and Cloudflare clearance
+through the browser probe, and serves the survivors in
+`mcp_uc_configure_proxy` shape at `/api/egress/configure-proxy-args`. It never
+uses the operator's own connection as egress.
 
 ### Anti-polling configuration
 
@@ -416,8 +438,9 @@ The values must be the **qualified** names. ARTEX matches these lists with
 ## Development
 
 ```bash
-cargo test -p uc-mcp                                 # 79 unit tests
-node scripts/mcp-smoke.js target/debug/uc-mcp        # 96 MCP conformance checks
+cargo test -p uc-mcp                                 # 93 unit tests
+python -m unittest discover -s services/egress-mesh -p 'test_*.py'  # 3 egress bridge tests
+node scripts/mcp-smoke.js target/debug/uc-mcp        # 101 MCP conformance checks
 node scripts/mcp-http-e2e.js target/debug/uc-mcp     # 11 HTTP transport and CLI checks
 node scripts/mcp-browser-e2e.js target/debug/uc-mcp  # 35 real-browser checks
 node scripts/mcp-solver-e2e.js target/debug/uc-mcp   # 29 solver-extension checks
