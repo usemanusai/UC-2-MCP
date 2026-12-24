@@ -15,8 +15,9 @@ use serde_json::{json, Value};
 use uc_env::crx::{
     inject_solver_force_on, patch_solver_defaults, unpack_crx, InjectOutcome, PatchOutcome,
 };
+use uc_env::registry::{catalogue, install_configured, is_installed};
 use uc_env::solvers::{
-    download_solver_crx, solver_by_slug, solvers, ActivationContext, CaptchaKind, SolverExtension,
+    download_solver_crx, solver_by_slug, ActivationContext, CaptchaKind, SolverExtension,
     SolverSecrets, SolverStorage,
 };
 
@@ -65,6 +66,17 @@ fn describe(solver: &SolverExtension, secrets: &SolverSecrets) -> Value {
 
 /// List the solver catalogue and the family-to-solver matrix.
 pub async fn list_solvers(_state: &ServerState, args: ListSolversArgs) -> ToolResult<Value> {
+    // The registry is merged in once per process. A registry that cannot be
+    // reached is reported in the answer rather than failing the call: the
+    // built-in catalogue is still a usable answer.
+    let registry_error = if is_installed() {
+        None
+    } else {
+        match install_configured() {
+            Ok(_) => None,
+            Err(error) => Some(error.to_string()),
+        }
+    };
     let secrets = SolverSecrets::from_env();
     let host = args
         .host
@@ -84,8 +96,9 @@ pub async fn list_solvers(_state: &ServerState, args: ListSolversArgs) -> ToolRe
         None => None,
     };
 
+    let catalogue = catalogue();
     let mut entries = Vec::new();
-    for solver in solvers() {
+    for solver in &catalogue {
         if !args.include_detection_only && solver.detection_only() {
             continue;
         }
@@ -105,7 +118,7 @@ pub async fn list_solvers(_state: &ServerState, args: ListSolversArgs) -> ToolRe
     let mut matrix = serde_json::Map::new();
     let mut uncovered = Vec::new();
     for kind in CaptchaKind::all() {
-        let handlers: Vec<&str> = solvers()
+        let handlers: Vec<&str> = catalogue
             .iter()
             .filter(|solver| solver.handles(*kind, host))
             .map(|solver| solver.slug)
@@ -118,7 +131,11 @@ pub async fn list_solvers(_state: &ServerState, args: ListSolversArgs) -> ToolRe
 
     Ok(json!({
         "count": entries.len(),
-        "catalogue_size": solvers().len(),
+        "catalogue_size": catalogue.len(),
+        "registry": {
+            "installed": is_installed(),
+            "error": registry_error,
+        },
         "solvers": entries,
         "captcha_kinds": matrix,
         "uncovered_kinds": uncovered,
@@ -336,8 +353,8 @@ pub fn select_solver(
         let solver = solver_by_slug(slug)?;
         return solver.handles(kind, host).then_some(solver);
     }
-    solvers()
-        .iter()
+    catalogue()
+        .into_iter()
         .filter(|solver| solver.handles(kind, host))
         .min_by_key(|solver| solver.priority)
 }
@@ -353,7 +370,15 @@ mod tests {
 
     #[test]
     fn the_catalogue_has_seven_solvers() {
-        assert_eq!(solvers().len(), 7);
+        assert_eq!(catalogue().len(), 7);
+    }
+
+    #[test]
+    fn the_catalogue_is_ordered_by_priority() {
+        let priorities: Vec<u16> = catalogue().iter().map(|solver| solver.priority).collect();
+        let mut sorted = priorities.clone();
+        sorted.sort_unstable();
+        assert_eq!(priorities, sorted);
     }
 
     #[test]

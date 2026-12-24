@@ -46,6 +46,16 @@ never read, only names and sizes — because a snapshot lands in an evidence row
 The post-login verdict is a heuristic that lists the signals it fired on, so a
 caller can disagree with it instead of trusting it blindly.
 
+The catalogue itself is no longer only what this build compiled in.
+`mcp_uc_list_solvers` merges the index published by
+`usemanusai/uc-solver-registry` over the built-in records, once per process. The
+registry understands three source kinds and only one of them is a store: a store
+ID, a hosted package with a pinned SHA-256, or a directory on this machine. That
+last distinction is what lets a private capture extension ship without a store
+listing, and it is why the merge is best-effort — a registry that cannot be
+reached is reported in the answer and the built-in catalogue is used, because a
+network failure must not turn a listing call into an error.
+
 The tool names and input schemas from section 5 of the specification are
 implemented verbatim, with `session_id` added as an optional field on every tool
 that needs a browser.
