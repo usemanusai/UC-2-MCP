@@ -347,6 +347,26 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
         }
     }
 
+    // Chrome only wakes an extension's service worker once its popup has run,
+    // and the solver packages read their settings from that context, so each
+    // rule is applied in the extension's own page before the first navigation.
+    let extension_config = if extension_dirs.is_empty() {
+        None
+    } else {
+        let report = uc_browser::extension_config::configure_extensions_post_launch(
+            resolved_port,
+            &extension_dirs,
+            Some(Duration::from_secs(20)),
+        )
+        .await;
+        Some(json!({
+            "configured": report.configured,
+            "expected": report.expected,
+            "success": report.success(),
+            "error": report.error,
+        }))
+    };
+
     let hour = chrono::Utc::now()
         .format("%H")
         .to_string()
@@ -393,6 +413,7 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
         "persona": persona,
         "launch_attempts_allowed": policy.max_retries,
         "extensions": loaded_extensions,
+        "extension_config": extension_config,
     }))
 }
 
