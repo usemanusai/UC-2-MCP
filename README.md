@@ -1,19 +1,38 @@
+<div align="center">
+
 # uc-2-mcp
 
+**The stealthy hands ARTEX was missing.**
+
+Real Chrome, human-shaped input, patched fingerprints, and a challenge resolver that reports what it actually did — over the Model Context Protocol.
+
 [![CI](https://github.com/usemanusai/UC-2-MCP/actions/workflows/ci.yml/badge.svg)](https://github.com/usemanusai/UC-2-MCP/actions/workflows/ci.yml)
+[![License](https://img.shields.io/github/license/usemanusai/UC-2-MCP?color=6b34db)](LICENSE)
+[![Rust](https://img.shields.io/badge/rust-1.99%2B-6b34db?logo=rust&logoColor=white)](Cargo.toml)
+[![MCP](https://img.shields.io/badge/MCP-stdio%20%2B%20HTTP-6b34db)](crates/uc-mcp/src/transport.rs)
 
-**A stealth browser for AI agents, over the Model Context Protocol.**
+[Quick start](#quick-start) · [Demos](#demos) · [What it does](#what-it-does) · [Tools](#tools) · [Solver extensions](#solver-extensions) · [Configuration](#configuration) · [Deploying into ARTEX](docs/artex-deployment.md)
 
-Most browser-automation MCP servers drive a headless Chromium that a
-fingerprinting script spots in one line. This one wraps the
-[UC-2](https://github.com/usemanusai/UC-2) engine: real Chrome, human-shaped
-input, patched fingerprints, and a challenge resolver that reports what it
-actually did instead of claiming a solve.
+</div>
 
-Built for [ARTEX-RAVERSE](https://github.com/usemanusai/ARTEX-RAVERSE) worker
-agents. Works from any MCP client.
+---
 
-## Quickstart
+[ARTEX-RAVERSE](https://github.com/usemanusai/ARTEX-RAVERSE) is the loud one: the planner, the two graphs, the findings, the receipts. It is very good at deciding *what* to test, and it has no hands of its own. **uc-2-mcp is the hands.** It is a stdio MCP server that gives an ARTEX worker — or any MCP client — a real branded Chrome, a human's cursor and keyboard, a fingerprint that survives the first script on the page, and a challenge resolver that tells the truth about what happened.
+
+- **Real Chrome, not a headless shell.** Launches branded Chrome with stealth flags and an isolated profile, headless or headful under `Xvfb`.
+- **Fingerprint patches.** Rewrites `navigator`, WebGL, canvas and audio surfaces before the page's own scripts run.
+- **Human-shaped input.** Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling, drawn from a 200-personality catalogue.
+- **Element resolution that survives redesigns.** Explicit selector, then a 9,936-selector heuristic corpus, then DOM tree search.
+- **Challenges with a paper trail.** In-browser solving, a local CPU OCR tier for text CAPTCHAs, seven Chrome Web Store resolvers, a Claude OCR bridge, then provider APIs — each path reports its own outcome, and the outcome is read back from the page rather than taken from the solver's word.
+- **Egress control.** Proxy rotation, residential ASN validation, and a per-task recording proxy.
+- **Evidence.** PNG screenshots and a SQLite tool-call ledger, exportable as JSON or CSV.
+- **No reimplementation.** Every tool delegates to an existing [UC-2](https://github.com/usemanusai/UC-2) crate and adds only the MCP surface: typed JSON schemas, session lifetime, and telemetry.
+
+---
+
+> **Deploying this into ARTEX?** [docs/artex-deployment.md](docs/artex-deployment.md) covers the container image, the per-task bridge, the read-only rootfs, the egress proxy and the anti-polling overrides.
+
+## Quick start
 
 ```bash
 git clone --recurse-submodules https://github.com/usemanusai/uc-2-mcp.git
@@ -37,26 +56,27 @@ Point your MCP client at that command. Then:
 
 `--list-tools` prints the registered names and exits.
 
-## Demo
+## Demos
 
-Real captures from the container image driving the
-[test lab](https://uc-test.zero-api.dev) — a Cloudflare-hosted set of target
-pages built for this server. Not a mockup.
+Real captures from the container image driving the [test lab](https://uc-test.zero-api.dev) — a Cloudflare-hosted set of target pages built for this server. Not a mockup.
 
-`mcp_uc_interact_human` types with Gaussian inter-key timing and submits; the lab
-sets a session cookie and redirects to the protected page.
+| Human-like login | Turnstile, solved in the browser |
+| :---: | :---: |
+| ![Human-like login against the test lab](docs/assets/login.gif) | ![Turnstile solved in the browser](docs/assets/turnstile.gif) |
 
-![Human-like login against the test lab](docs/assets/login.gif)
+`mcp_uc_interact_human` types with Gaussian inter-key timing and submits; the lab sets a session cookie and redirects to the protected page. `mcp_uc_resolve_challenge` on `/turnstile-real` solves the real Turnstile site key in the browser and hands the token to the page.
 
-`mcp_uc_resolve_challenge` on `/turnstile-real`: the real Turnstile site key is
-solved in the browser and the token is handed to the page.
+| Cloudflare managed challenge | reCAPTCHA v2 |
+| :---: | :---: |
+| ![Managed challenge cleared](docs/assets/challenge.gif) | ![reCAPTCHA v2 checkbox cleared](docs/assets/recaptcha.gif) |
 
-![Turnstile solved in the browser](docs/assets/turnstile.gif)
+A WAF managed challenge has no widget to click, so it clears on the browser's own score. The reCAPTCHA checkbox is clicked with a Bézier cursor path and the token is read back from the page.
 
-`mcp_uc_resolve_challenge` on `/challenge`: a WAF managed challenge has no widget
-to click, so it clears on the browser's own score.
+| hCaptcha | Text CAPTCHA, read on the CPU |
+| :---: | :---: |
+| ![hCaptcha checkbox cleared](docs/assets/hcaptcha.gif) | ![Text CAPTCHA read by the local OCR tier](docs/assets/text-captcha.gif) |
 
-![Managed challenge cleared](docs/assets/challenge.gif)
+The text CAPTCHA never leaves the machine: the local OCR tier captures the image, runs an eleven-judge panel over it, confirms the reading with a second panel of different renderings, types the answer and submits.
 
 The lab, with the target pages these clips run against:
 
@@ -70,7 +90,7 @@ The lab, with the target pages these clips run against:
 | **Fingerprint patches** | Rewrites `navigator`, WebGL, canvas and audio surfaces before the page's own scripts run. |
 | **Human-shaped input** | Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling, drawn from a 200-personality catalogue. |
 | **Element resolution that survives redesigns** | Explicit selector, then a 9,936-selector heuristic corpus, then DOM tree search. |
-| **Challenge handling with a paper trail** | In-browser solving, a local CPU OCR tier for text CAPTCHAs, eight Chrome Web Store resolvers, a Claude OCR bridge, then provider APIs — each path reports its own outcome. |
+| **Challenge handling with a paper trail** | In-browser solving, a local CPU OCR tier for text CAPTCHAs, seven Chrome Web Store resolvers, a Claude OCR bridge, then provider APIs — each path reports its own outcome. |
 | **Egress control** | Proxy rotation, residential ASN validation, and a per-task recording proxy. |
 | **Evidence** | PNG screenshots and a SQLite tool-call ledger, exportable as JSON or CSV. |
 
@@ -83,10 +103,10 @@ The lab, with the target pages these clips run against:
 | `mcp_uc_locate_element` | Three-tier resolution: explicit selector, 9,936-selector corpus, DOM tree search. |
 | `mcp_uc_extract_accessibility_tree` | Returns the page's accessibility node graph. |
 | `mcp_uc_interact_human` | Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling. |
-| `mcp_uc_resolve_challenge` | In-browser solving, the local CPU OCR tier, the eight solver extensions, the Claude OCR bridge, then provider APIs. |
+| `mcp_uc_resolve_challenge` | In-browser solving, the local CPU OCR tier, the solver extensions, the Claude OCR bridge, then provider APIs. |
 | `mcp_uc_configure_proxy` | Loads and rotates proxies, validates residential ASN quality, reports the egress binding. |
 | `mcp_uc_seed_session` | Writes Chrome `Preferences`, downloads and installs solver packages, prepares an isolated profile. |
-| `mcp_uc_list_solvers` | Lists the eight solver extensions with their capabilities, host scopes, and required credentials. |
+| `mcp_uc_list_solvers` | Lists the solver extensions with their capabilities, host scopes, and required credentials. |
 | `mcp_uc_export_telemetry` | Exports tool-call records and solver statistics as JSON or CSV. |
 | `mcp_uc_navigate` | Navigates and waits for `readyState === "complete"`. |
 | `mcp_uc_screenshot` | Captures a PNG inline or to disk for evidence binding. |
@@ -99,14 +119,13 @@ corpus, or interaction model is reimplemented here.
 
 ## Solver extensions
 
-UC-2 ships a curated catalogue of eight Chrome Web Store resolvers
+UC-2 ships a curated catalogue of seven Chrome Web Store resolvers
 (`uc_env::solvers::SOLVERS`). `mcp_uc_list_solvers` exposes it,
 `mcp_uc_seed_session` downloads and installs packages, and
 `mcp_uc_resolve_challenge` activates one through the `Extensions` CDP domain.
 
 | Slug | Handles | Priority | Needs |
 | :--- | :--- | :--- | :--- |
-| `raptor-recaptcha` | reCAPTCHA | 10 | — |
 | `raptor-turnstile` | Turnstile | 12 | — |
 | `captcha-helper` | text, numeric, grid, slider | 20 | — |
 | `captchax` | text | 24 | — |
@@ -115,11 +134,11 @@ UC-2 ships a curated catalogue of eight Chrome Web Store resolvers
 | `autofill-aims` | AIMS site login | 36 | AIMS roll number, password |
 | `universal-captcha-detector` | detection only | 40 | — |
 
-hCaptcha has **no** extension in the catalogue; `mcp_uc_list_solvers` reports it
-under `uncovered_kinds`. That is a catalogue gap, not a server limit: pass any
-unpacked hCaptcha extension in `solver_dirs` and `mcp_uc_resolve_challenge`
-drives it, reporting `"operator_supplied": true` with `"solver": null` so the
-result never claims a catalogue solver did the work.
+reCAPTCHA and hCaptcha have **no** extension in the catalogue; `mcp_uc_list_solvers`
+reports them under `uncovered_kinds`. That is a catalogue gap, not a server
+limit: pass any unpacked reCAPTCHA or hCaptcha extension in `solver_dirs` and
+`mcp_uc_resolve_challenge` drives it, reporting `"operator_supplied": true` with
+`"solver": null` so the result never claims a catalogue solver did the work.
 
 Credentials come from the environment (`UC_AI_PROVIDER`, `UC_AI_API_KEY`,
 `UC_AIMS_USERNAME`, ...) or from the `solver_secrets` argument, which overrides
@@ -132,6 +151,12 @@ workaround stopped working in Chrome 139. The supported path is
 `--enable-unsafe-extension-debugging`. `mcp_uc_browser_launch` passes both flags
 and loads every `extension_dirs` entry after Chrome is up, reporting the
 resulting IDs under `extensions`.
+
+**Configuring them before the first navigation.** Chrome only wakes a solver's
+service worker once its popup has run, and the packages read their settings from
+that context. `mcp_uc_browser_launch` therefore opens each loaded package's
+`popup.html` in its own page, writes its `chrome.storage` document there, and
+closes it — reporting what it configured under `extension_config`.
 
 ### Local OCR tier
 
@@ -149,6 +174,15 @@ pip install rapidocr onnxruntime     # or build the image with UC_OCR_DEPS=1
 
 Without them the tier returns no reading and the switchboard moves on, so the
 integration is inert rather than broken.
+
+The tier does not trust a single read. Eleven judges — raw, greyscale, 2x,
+binarised, inverted, sharpened, ink-band cropped, rotated both ways and the
+detector — vote with their own confidence, and the leading text must hold 85% of
+that confidence with at least two judges behind it. A second panel of different
+renderings (adaptive threshold, blurred rescale, 3x, inverted frame, wider
+rotations) must then reach the same string before anything is typed. Votes are
+folded with case ignored, so judges that agree on the characters and differ only
+about a letter's case count as one answer.
 
 The step says what it can prove and no more:
 
@@ -334,10 +368,10 @@ The values must be the **qualified** names. ARTEX matches these lists with
 ## Development
 
 ```bash
-cargo test -p uc-mcp                                 # 57 unit tests
-node scripts/mcp-smoke.js target/debug/uc-mcp        # 81 MCP conformance checks
+cargo test -p uc-mcp                                 # 62 unit tests
+node scripts/mcp-smoke.js target/debug/uc-mcp        # 80 MCP conformance checks
 node scripts/mcp-browser-e2e.js target/debug/uc-mcp  # 33 real-browser checks
-node scripts/mcp-solver-e2e.js target/debug/uc-mcp   # 31 solver-extension checks
+node scripts/mcp-solver-e2e.js target/debug/uc-mcp   # 29 solver-extension checks
 ```
 
 `scripts/mcp-smoke.js` spawns the binary, performs the `initialize` handshake,
