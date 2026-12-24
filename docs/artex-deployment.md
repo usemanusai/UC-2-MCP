@@ -191,21 +191,26 @@ startup, preserving any entries already there.
 
 ### Solver extensions
 
-The six Chrome Web Store resolvers plus the local REA capture suite are the
-solving path. `mcp_uc_seed_session` with `solver_slugs` downloads each store CRX
-from the Chrome Web Store, unpacks it, injects the force-on settings and pins it
-in the profile; the local `rea-extractor` record is loaded in place from
-`UC_REA_EXTENSION_DIR` (default `%USERPROFILE%\.mcp\rea-chrome-extension`) with
-no download; `mcp_uc_browser_launch` loads the unpacked directories;
+The six Chrome Web Store resolvers plus the REA capture suite are the solving
+path. `mcp_uc_seed_session` with `solver_slugs` merges the external registry
+first; it downloads each store CRX from the Chrome Web Store and the hosted
+`rea-extractor` archive, refuses the archive unless its bytes hash to the pinned
+SHA-256, unpacks each one, injects the force-on settings and pins it in the
+profile. A `local` record still loads in place from `UC_REA_EXTENSION_DIR`
+(default `%USERPROFILE%\.mcp\rea-chrome-extension`);
+`mcp_uc_browser_launch` loads the unpacked directories;
 `mcp_uc_resolve_challenge` with `resolution: "extension"` activates the matching
 one and waits for a token.
 
-That download is ordinary HTTPS egress, so the task's scope must allow the two
-hosts it touches:
+That download is ordinary HTTPS egress, so the task's scope must allow the hosts
+it touches:
 
 ```text
-clients2.google.com
-clients2.googleusercontent.com
+clients2.google.com                  Chrome Web Store CRX endpoint
+clients2.googleusercontent.com       its redirect target
+raw.githubusercontent.com            solver registry index
+github.com                           hosted rea-extractor archive
+release-assets.githubusercontent.com  GitHub release asset redirect
 ```
 
 The first serves the CRX endpoint and answers with a redirect to the second.
@@ -213,7 +218,8 @@ Without them the install fails with `Chrome Web Store download for
 <slug> failed` and the egress audit shows `decision: "deny"` for
 `clients2.google.com`. The egress proxy reloads a task's scope on a delay, so a
 host added while the task is running may still be denied for the first few
-seconds.
+seconds. A registry that cannot be reached is reported in the answer and the
+built-in catalogue is used instead.
 
 The CAPTCHA widgets themselves load from their own origins, which need the same
 treatment when a task is scoped to one site:
