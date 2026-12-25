@@ -19,7 +19,7 @@ use uc_env::extensions::{
     collect_extension_ids, discover_extension_dirs, seed_profile_for_extensions,
 };
 use uc_env::profile::ProfileEditor;
-use uc_env::solvers::{solver_by_slug, solvers};
+use uc_env::solvers::{catalogue, solver_by_slug};
 
 use crate::config::ensure_dir;
 use crate::error::{ToolResult, UcMcpError};
@@ -181,7 +181,7 @@ pub async fn seed_session(state: &ServerState, args: SeedSessionArgs) -> ToolRes
         "solvers": known_solvers,
         "solver_installs": installs,
         "unknown_solvers": unknown_solvers,
-        "catalogue_size": solvers().len(),
+        "catalogue_size": catalogue().len(),
         "telemetry_db": state.config.telemetry_db.display().to_string(),
     }))
 }

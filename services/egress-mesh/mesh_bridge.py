@@ -301,8 +301,7 @@ def sweep(state: State, args: argparse.Namespace) -> None:
     note.append(f"{len(cleared)} clear Cloudflare")
 
     with state.lock:
-        for candidate in usable:
-            state.candidates[candidate.addr] = candidate
+        state.candidates = {candidate.addr: candidate for candidate in usable}
         state.last_sweep = time.time()
         state.last_sweep_note = "; ".join(note)
 

@@ -102,9 +102,9 @@ The lab, with the target pages these clips run against:
 | :--- | :--- |
 | `mcp_uc_browser_launch` | Starts Chrome with stealth flags, an isolated profile, and the egress proxy; attaches a CDP page session. |
 | `mcp_uc_browser_stealth` | Applies the navigator/WebGL/canvas/audio patches to the current document and every later one. |
-| `mcp_uc_locate_element` | Four-tier resolution: explicit selector, 9,936-selector corpus, DOM tree search, REA live selector map. |
-| `mcp_uc_extract_accessibility_tree` | Returns the page's accessibility node graph. |
-| `mcp_uc_interact_human` | Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling. |
+| `mcp_uc_locate_element` | Four-tier resolution: explicit selector, 9,936-selector corpus, DOM tree search, REA live selector map; `frame_path` (numeric iframe indexes) restricts resolution to one iframe path. |
+| `mcp_uc_extract_accessibility_tree` | Returns the page's accessibility node graph, with `max_depth` derived from parent links. |
+| `mcp_uc_interact_human` | Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling; selector actions resolve in the main document and same-origin iframes. |
 | `mcp_uc_resolve_challenge` | In-browser solving, the local CPU OCR tier, the solver extensions, the Claude proxy bridge health probe, then provider APIs. |
 | `mcp_uc_configure_proxy` | Loads and rotates proxies (`mode` must be `static` or `rotating`), validates residential ASN quality, reports the egress binding. Rejects credentialed entries; chain through `scripts/residential-egress-proxy.js --allow-no-auth --upstream`. |
 | `mcp_uc_seed_session` | Writes Chrome `Preferences`, downloads and installs solver packages, prepares an isolated profile. |
@@ -304,6 +304,8 @@ passes configuration through the `env` block of its `mcp_servers` row.
 | `UC_OCR_MODEL_TYPE` | unset | `lite` selects RapidOCRLite's bundled weights (OpenRAIL-M; explicit opt-in). |
 | `UC_OCR_TEXT_SCORE` | `0.0` | Engine-side box score floor. |
 | `UC_OCR_MIN_PANEL_VOTES` | `2` | Judges that must back the answer. |
+| `UC_OCR_ADJUDICATE` | off | `1` enables the OCR adjudication tier. |
+| `UC_OCR_REQUIRE_MODEL` | off | `1` types an OCR answer only when the proxy model agrees. |
 | `UC_CAPTCHA_SERVICE` | `capsolver` | Default challenge provider. |
 | `UC_CAPTCHA_API_KEY` | unset | Provider API key. |
 | `UC_SOLVER_REGISTRY` | published registry URL | Solver index URL or path. |
@@ -313,6 +315,11 @@ passes configuration through the `env` block of its `mcp_servers` row.
 | `UC_AI_API_KEY` | unset | BYOK solver key (or `<PROVIDER>_API_KEY`). |
 | `UC_AI_MODEL` | unset | BYOK solver model. |
 | `UC_AI_BASE_URL` | unset | BYOK solver endpoint. |
+| `UC_AI_MODELS_PATH` | `<install root>/engine/registry/ai_models.json` | BYOK model catalogue override. |
+| `UC_OPENAI_API_KEY`, `UC_ANTHROPIC_API_KEY`, `UC_GEMINI_API_KEY`, ... | unset | Provider-specific BYOK keys; each provider also accepts its conventional unprefixed key. |
+| `UC_CAPTCHA_STATS_PATH` | platform data dir | CAPTCHA solver statistics document. |
+| `UC_AUTOMATION_PROFILE` | `<install root>/temp_sessions/_uc_isolation` | Isolated automation profile root used by uc-browser launch helpers. |
+| `UC_ROOT` | executable directory | UC installation root for portable layouts. |
 | `OPENROUTER_API_KEY` | unset | OpenRouter key for the Claude proxy bridge; also read from `UC_SETTINGS_PATH`. |
 | `ANTHROPIC_BASE_URL` | `http://localhost:8080` | Claude proxy bridge base URL. |
 | `ANTHROPIC_AUTH_TOKEN` | `test` | Claude proxy bridge bearer token. |
@@ -335,11 +342,11 @@ passes configuration through the `env` block of its `mcp_servers` row.
 - **The local OCR tier needs its Python dependencies.** Without `rapidocr`
   *and* `onnxruntime` installed it reports no reading and the switchboard falls
   through to the next path.
-- **Iframe interaction is coordinate-based.** `mcp_uc_locate_element` searches
-  every frame and reports the frame path, but `frame_path` is advisory and
-  selector-based `mcp_uc_interact_human` actions target the main document. For an
-  element inside an iframe, use the reported frame and click by `target_x` /
-  `target_y`.
+- **Cross-origin iframe interaction is coordinate-based.** `mcp_uc_locate_element`
+  searches every frame and honors `frame_path`; selector-based
+  `mcp_uc_interact_human` actions work in the main document and same-origin
+  iframes. For a cross-origin iframe, use the reported frame and click by
+  `target_x` / `target_y`.
 - **Provider solving needs a key.** The `provider` path is inert without
   `UC_CAPTCHA_API_KEY` or the `api_key` argument to `mcp_uc_resolve_challenge`.
   Provider names are validated (`capsolver`, `2captcha`, `anticaptcha`,
@@ -387,9 +394,10 @@ Three constraints shape the deployment:
 - **The rootfs is read-only.** Profiles and telemetry go to `/workspace`, which
   the image sets through `UC_MCP_PROFILE_ROOT` and `UC_MCP_TELEMETRY_DB`.
 - **Capabilities are dropped**, so Chrome's namespace sandbox cannot start.
-  Both launch modes pass `--no-sandbox`; `headless_mode: true` also adds
-  `--headless=new`, and `headless_mode: false` starts an `Xvfb` display on
-  demand (`crates/uc-mcp/src/display.rs`) and reports it as `display`.
+  In the Linux container both launch modes pass `--no-sandbox`;
+  `headless_mode: true` also adds `--headless=new`, and `headless_mode: false`
+  starts an `Xvfb` display on demand (`crates/uc-mcp/src/display.rs`) and
+  reports it as `display`.
 - **The runner profile rejects credential-shaped env names** (`*_KEY`,
   `*_TOKEN`, `*_PASSWORD`, `*_SECRET`), so captcha provider keys and BYOK
   credentials cannot be supplied there. The secret-free extension resolvers and
@@ -438,11 +446,11 @@ The values must be the **qualified** names. ARTEX matches these lists with
 ## Development
 
 ```bash
-cargo test -p uc-mcp                                 # 93 unit tests
-python -m unittest discover -s services/egress-mesh -p 'test_*.py'  # 3 egress bridge tests
-node scripts/mcp-smoke.js target/debug/uc-mcp        # 101 MCP conformance checks
-node scripts/mcp-http-e2e.js target/debug/uc-mcp     # 11 HTTP transport and CLI checks
-node scripts/mcp-browser-e2e.js target/debug/uc-mcp  # 35 real-browser checks
+cargo test -p uc-mcp                                 # 94 unit tests
+python -m unittest discover -s services/egress-mesh -p 'test_*.py'  # 4 egress bridge tests
+node scripts/mcp-smoke.js target/debug/uc-mcp        # 102 MCP conformance checks
+node scripts/mcp-http-e2e.js target/debug/uc-mcp     # 12 HTTP transport and CLI checks
+node scripts/mcp-browser-e2e.js target/debug/uc-mcp  # 46 real-browser checks
 node scripts/mcp-solver-e2e.js target/debug/uc-mcp   # 29 solver-extension checks
 ```
 
@@ -450,14 +458,15 @@ node scripts/mcp-solver-e2e.js target/debug/uc-mcp   # 29 solver-extension check
 asserts the `tools/list` schemas against the documented contract, executes real
 tools, and checks that caller mistakes surface as `-32602 invalid_params`.
 
-`scripts/mcp-http-e2e.js` checks `--list-tools` and `--version`, starts the
-server with `--transport http`, and drives `initialize`, `tools/list`, and a
-tool call over Streamable HTTP.
+`scripts/mcp-http-e2e.js` checks `--list-tools`, `--version`, and `--settings`,
+starts the server with `--transport http`, and drives `initialize`,
+`tools/list`, and a tool call over Streamable HTTP.
 
 `scripts/mcp-browser-e2e.js` serves a local login page and drives a real headless
 Chrome through the tools: launch, stealth (asserting `navigator.webdriver` is
-`false`), the first three locator tiers, typing with human WPM timing, a Bézier
-click, a scroll, the accessibility tree, a full-page PNG screenshot, and
+`false`), the first three locator tiers, iframe resolution and interaction,
+typing with human WPM timing, a Bézier click, a scroll, the accessibility tree
+with `max_depth`, inline and full-page PNG screenshots, navigation, and
 teardown. It needs a Chrome installation and takes about thirty seconds.
 
 `scripts/mcp-solver-e2e.js` downloads the Raptor Turnstile and Captcha Helper

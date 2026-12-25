@@ -153,7 +153,8 @@ pub async fn configure_proxy(state: &ServerState, args: ConfigureProxyArgs) -> T
         .await
     {
         Ok(handle) => {
-            let session = handle.lock().await;
+            let mut session = handle.lock().await;
+            crate::tools::browser::note_call(&mut session);
             (
                 Some(json!({
                     "session_id": session.id,
@@ -163,6 +164,7 @@ pub async fn configure_proxy(state: &ServerState, args: ConfigureProxyArgs) -> T
                 session.egress_proxy.clone(),
             )
         }
+        Err(error) if args.session_id.is_some() => return Err(error),
         Err(_) => (None, None),
     };
 

@@ -85,4 +85,6 @@ CANDIDATES='["socks5://1.2.3.4:1080"]' node services/egress-mesh/probe_clearance
 ```
 
 It needs the `artex-mcp-uc:local` image and a task workspace the container can
-write to (`PROBE_WORKSPACE`, default `/opt/artex/data/tasks/3`).
+write to (`PROBE_WORKSPACE`, default `/opt/artex/data/tasks/3`). The probe runs
+headful by default because Cloudflare's managed challenge clears for a headful
+browser; set `PROBE_HEADLESS=1` to force headless for a quick diagnostic.

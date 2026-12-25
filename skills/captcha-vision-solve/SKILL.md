@@ -42,10 +42,11 @@ egress ASN; report it and move on. `mcp_uc_resolve_challenge` returns a `hint` s
 Three structural problems, each of which costs a full attempt if you rediscover it:
 
 1. **Cross-origin iframes hide the elements.** The widget renders inside an iframe, so
-   `mcp_uc_locate_element` cannot resolve selectors inside it and the accessibility tree
-   reports the contents as ignored with no usable handles. Do not try to click tiles by
-   selector. Click by **absolute coordinate** instead — a coordinate click is a real mouse
-   event at a screen position and crosses the iframe boundary without needing a handle.
+   `mcp_uc_locate_element` can report the frame but selector-based clicking cannot reach
+   a cross-origin frame, and the accessibility tree reports the contents as ignored with
+   no usable handles. Do not try to click tiles by selector. Click by **absolute
+   coordinate** instead — a coordinate click is a real mouse event at a screen position
+   and crosses the iframe boundary without needing a handle.
 2. **The timer is short.** reCAPTCHA gives roughly two minutes. Every screenshot and model
    call costs seconds. Never screenshot tiles one at a time; capture the grid once.
 3. **The tiles are small.** At native size a 3×3 grid is about 100 px per tile, which is

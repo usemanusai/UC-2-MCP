@@ -11,6 +11,7 @@
 pub mod config;
 pub mod display;
 pub mod error;
+pub mod frame;
 pub mod redact;
 pub mod server;
 pub mod session;

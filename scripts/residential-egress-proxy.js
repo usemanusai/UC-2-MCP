@@ -28,7 +28,9 @@
 // No dependencies: it uses node:net and node:http only.
 
 import http from "node:http";
+import https from "node:https";
 import net from "node:net";
+import tls from "node:tls";
 import { readFileSync } from "node:fs";
 import { timingSafeEqual } from "node:crypto";
 
@@ -87,7 +89,7 @@ function parseUpstream(raw) {
       ? `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`
       : null;
   return {
-    host: url.hostname,
+    host: url.hostname.replace(/^\[|\]$/g, ""),
     port: Number(url.port) || 8080,
     auth,
   };
@@ -100,6 +102,70 @@ const rawUpstream =
   process.env.EGRESS_UPSTREAM ||
   "";
 const upstreamProxy = parseUpstream(rawUpstream);
+
+function fetchThroughUpstream(url) {
+  return new Promise((resolve, reject) => {
+    const target = new URL(url);
+    const targetPort = Number(target.port) || 443;
+    const targetHost = target.hostname.replace(/^\[|\]$/g, "");
+    const connect = http.request({
+      host: upstreamProxy.host,
+      port: upstreamProxy.port,
+      method: "CONNECT",
+      path: `${target.hostname}:${targetPort}`,
+      headers: {
+        Host: `${target.hostname}:${targetPort}`,
+        ...(upstreamProxy.auth ? { "Proxy-Authorization": upstreamProxy.auth } : {}),
+      },
+    });
+    connect.on("connect", (response, socket) => {
+      if (response.statusCode !== 200) {
+        socket.destroy();
+        reject(new Error(`upstream CONNECT returned ${response.statusCode}`));
+        return;
+      }
+      const tlsSocket = tls.connect(
+        { socket, servername: net.isIP(targetHost) ? undefined : targetHost },
+        () => {
+          const request = https.request(
+            {
+              host: targetHost,
+              port: targetPort,
+              path: `${target.pathname}${target.search}`,
+              method: "GET",
+              headers: {
+                Host: target.host,
+                "User-Agent": "uc-mcp-egress-proxy",
+                Accept: "application/json",
+              },
+              agent: false,
+              createConnection: () => tlsSocket,
+            },
+            (response) => {
+              let body = "";
+              response.setEncoding("utf8");
+              response.on("data", (chunk) => {
+                body += chunk;
+              });
+              response.on("end", () => {
+                try {
+                  resolve(JSON.parse(body));
+                } catch (error) {
+                  reject(error);
+                }
+              });
+            }
+          );
+          request.on("error", reject);
+          request.end();
+        }
+      );
+      tlsSocket.on("error", reject);
+    });
+    connect.on("error", reject);
+    connect.end();
+  });
+}
 
 const server = http.createServer((request, response) => {
   if (!authorised(request.headers["proxy-authorization"])) {
@@ -216,9 +282,11 @@ server.listen(port, host, async () => {
     console.log(`upstream: ${upstreamProxy.host}:${upstreamProxy.port}${upstreamProxy.auth ? " (authenticated)" : ""}`);
   }
   try {
-    const response = await fetch("https://ipinfo.io/json");
-    const info = await response.json();
-    console.log(`this machine's egress: ${info.ip} (${info.org || "unknown ASN"})`);
+    const info = upstreamProxy
+      ? await fetchThroughUpstream("https://ipinfo.io/json")
+      : await (await fetch("https://ipinfo.io/json")).json();
+    const label = upstreamProxy ? "upstream egress" : "this machine's egress";
+    console.log(`${label}: ${info.ip} (${info.org || "unknown ASN"})`);
     if (/hetzner|amazon|google|azure|digitalocean|ovh|linode|vultr/i.test(info.org || "")) {
       console.log("warning: that looks like a datacenter ASN, which Cloudflare scores as a bot");
     }
