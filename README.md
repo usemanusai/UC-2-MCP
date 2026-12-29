@@ -488,6 +488,7 @@ crates/uc-mcp/src/
 ├── config.rs      environment configuration and settings document
 ├── display.rs     Xvfb display lifecycle for headful launches
 ├── error.rs       error taxonomy and JSON-RPC mapping
+├── frame.rs       frame-aware script evaluation for iframe resolution and interaction
 ├── redact.rs      URL and credential redaction for tool output
 ├── session.rs     browser session registry
 ├── state.rs       shared server state
