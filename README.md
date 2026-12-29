@@ -1,5 +1,7 @@
 <div align="center">
 
+![uc-2-mcp: the stealthy MCP hands that give ARTEX a real browser](docs/assets/uc-2-mcp-overview.jpg)
+
 # uc-2-mcp
 
 **The stealthy hands ARTEX was missing.**
