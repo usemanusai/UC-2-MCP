@@ -30,11 +30,11 @@ egress ASN; report it and move on. `mcp_uc_resolve_challenge` returns a `hint` s
 ## Prerequisites
 
 1. `mcp_uc_list_solvers` first. If a solver covers the family, use `mcp_uc_resolve_challenge`
-   — an extension that works is faster and cheaper than this playbook. Come here only when
+   - an extension that works is faster and cheaper than this playbook. Come here only when
    it returns `resolved: false` (or an extension step with `token_present: false`).
 2. A vision-capable model in the loop. This skill is instructions for the agent, not a
    program; the classification step is a model call, not a tool call.
-3. A headful session. `mcp_uc_browser_launch` with `headless_mode: false` — the widget
+3. A headful session. `mcp_uc_browser_launch` with `headless_mode: false` - the widget
    renders differently headless and the coordinate mapping is less reliable.
 
 ## Why the obvious approach fails
@@ -45,7 +45,7 @@ Three structural problems, each of which costs a full attempt if you rediscover 
    `mcp_uc_locate_element` can report the frame but selector-based clicking cannot reach
    a cross-origin frame, and the accessibility tree reports the contents as ignored with
    no usable handles. Do not try to click tiles by selector. Click by **absolute
-   coordinate** instead — a coordinate click is a real mouse event at a screen position
+   coordinate** instead - a coordinate click is a real mouse event at a screen position
    and crosses the iframe boundary without needing a handle.
 2. **The timer is short.** reCAPTCHA gives roughly two minutes. Every screenshot and model
    call costs seconds. Never screenshot tiles one at a time; capture the grid once.
@@ -55,7 +55,7 @@ Three structural problems, each of which costs a full attempt if you rediscover 
 
 ## The flow
 
-### Round 1 — open the challenge
+### Round 1 - open the challenge
 
 Click the checkbox, then screenshot. The checkbox is usually reachable by selector on the
 host page (`#recaptcha-anchor` is inside the iframe, so use the visible anchor area by
@@ -69,16 +69,16 @@ mcp_uc_screenshot          → the grid should now be showing
 
 If no grid appears, the widget passed silently. Go to Round 5.
 
-### Round 2 — read the prompt and the grid size
+### Round 2 - read the prompt and the grid size
 
 One screenshot gives you both. Read the instruction text ("Select all images with traffic
 lights") and count the tiles: 9 means 3×3, 16 means 4×4.
 
-Record the grid's bounding box in the same screenshot — the pixel coordinates of the
+Record the grid's bounding box in the same screenshot - the pixel coordinates of the
 top-left tile and the tile pitch. You need these to convert a tile index into a click
 coordinate, and recomputing them later costs another screenshot.
 
-### Round 3 — classify
+### Round 3 - classify
 
 Send the screenshot and the instruction text to the vision model and ask for tile indices
 only, in a fixed format:
@@ -93,7 +93,7 @@ For a 4×4 grid, split the grid into four row images and classify them in parall
 tiles in one image is past the point where the model is reliable, and four parallel calls
 finish faster than one careful sequential pass.
 
-### Round 4 — click and verify
+### Round 4 - click and verify
 
 Convert each index to a centre coordinate and click it. Then click verify. Do this in as
 few calls as the tool allows; every extra round trip is timer you do not get back.
@@ -105,7 +105,7 @@ mcp_uc_interact_human  → click tile 8 centre
 mcp_uc_interact_human  → click the verify button
 ```
 
-### Round 5 — read the result
+### Round 5 - read the result
 
 `mcp_uc_resolve_challenge` returns `resolved`, `resolved_by`, and a `steps` array.
 Read those fields rather than assuming a state name:
@@ -129,7 +129,7 @@ actually produced the token instead of the top-level boolean alone.
 
 A cleared CAPTCHA is not a finding. Record it as an obstacle overcome, with the family, the
 number of attempts, and whether a solver extension or this playbook produced the token. If
-the family is one of the unsolvable ones above, record that too — an honest "blocked by
+the family is one of the unsolvable ones above, record that too - an honest "blocked by
 managed challenge, egress ASN is the deciding variable" is worth more than a fabricated
 success, and it tells the operator exactly what to change.
 

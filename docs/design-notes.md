@@ -13,7 +13,7 @@ current repositories. Four points needed a decision:
    second browser stack, so the existing one is used.
 3. **`ARTEX_MCP_SERVERS_JSON` does not exist.** ARTEX stores MCP servers in its
    Postgres `mcp_servers` table, and with the sandbox enabled the runner's
-   `mcp-profiles.json` is authoritative for execution — the database row only
+   `mcp-profiles.json` is authoritative for execution - the database row only
    names the server and binds it to an agent. Both are covered in
    [artex-deployment.md](artex-deployment.md).
 4. **Tool names are not qualified by ARTEX as `mcp_uc_*`.** ARTEX prefixes
@@ -23,7 +23,7 @@ Two gaps are not in the specification at all. Branded Chrome 137+ ignores
 `--load-extension`, so the extension resolvers only work through
 `Extensions.loadUnpacked`. And the specification assumes a binary path, while
 ARTEX runs stdio MCP servers as per-task containers with a read-only rootfs,
-dropped capabilities, and a 128 MB home tmpfs — all of which a browser engine has
+dropped capabilities, and a 128 MB home tmpfs - all of which a browser engine has
 to be configured around. Both are handled, but a launch-flag-only design would
 have shipped broken on the first.
 
@@ -42,8 +42,8 @@ what the page looks like *after* the session is through. `mcp_uc_capture_page_ev
 can return the page's `innerHTML` and `outerHTML`, its visible text, every form,
 its storage key names, and a post-login read, all bounded before they cross the
 message channel and digested so two snapshots can be compared without shipping
-the HTML twice. It is value-blind by design — cookie and storage *values* are
-never read, only names and sizes — because a snapshot lands in an evidence row.
+the HTML twice. It is value-blind by design - cookie and storage *values* are
+never read, only names and sizes - because a snapshot lands in an evidence row.
 The post-login verdict is a heuristic that lists the signals it fired on, so a
 caller can disagree with it instead of trusting it blindly.
 
@@ -53,7 +53,7 @@ The catalogue itself is no longer only what this build compiled in.
 registry understands three source kinds and only one of them is a store: a store
 ID, a hosted package with a pinned SHA-256, or a directory on this machine. That
 last distinction is what lets a private capture extension ship without a store
-listing, and it is why the merge is best-effort — a registry that cannot be
+listing, and it is why the merge is best-effort - a registry that cannot be
 reached is reported in the answer and the built-in catalogue is used, because a
 network failure must not turn a listing call into an error.
 

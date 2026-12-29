@@ -69,7 +69,7 @@ curl -s http://127.0.0.1:8891/api/egress/configure-proxy-args
 ## The expected result
 
 An empty `proxies` list. Scraped free proxies do not clear Cloudflare, and the
-service says so rather than pretending otherwise — that is the point of the
+service says so rather than pretending otherwise - that is the point of the
 browser probe. The pipeline exists so that when a source that *does* work is
 added (a residential line, a phone hotspot, a paid trial), it is picked up
 without changing anything.
