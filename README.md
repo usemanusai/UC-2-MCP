@@ -6,7 +6,7 @@
 
 **The stealthy hands ARTEX was missing.**
 
-Real Chrome, human-shaped input, patched fingerprints, and a challenge resolver that reports what it actually did — over the Model Context Protocol.
+Real Chrome, human-shaped input, patched fingerprints, and a challenge resolver that reports what it actually did - over the Model Context Protocol.
 
 [![CI](https://github.com/usemanusai/UC-2-MCP/actions/workflows/ci.yml/badge.svg)](https://github.com/usemanusai/UC-2-MCP/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/usemanusai/UC-2-MCP?color=6b34db)](LICENSE)
@@ -19,13 +19,13 @@ Real Chrome, human-shaped input, patched fingerprints, and a challenge resolver 
 
 ---
 
-[ARTEX-RAVERSE](https://github.com/usemanusai/ARTEX-RAVERSE) is the loud one: the planner, the two graphs, the findings, the receipts. It is very good at deciding *what* to test, and it has no hands of its own. **uc-2-mcp is the hands.** It is a stdio or Streamable HTTP MCP server that gives an ARTEX worker — or any MCP client — a real branded Chrome, a human's cursor and keyboard, a fingerprint that survives the first script on the page, and a challenge resolver that tells the truth about what happened.
+[ARTEX-RAVERSE](https://github.com/usemanusai/ARTEX-RAVERSE) is the loud one: the planner, the two graphs, the findings, the receipts. It is very good at deciding *what* to test, and it has no hands of its own. **uc-2-mcp is the hands.** It is a stdio or Streamable HTTP MCP server that gives an ARTEX worker - or any MCP client - a real branded Chrome, a human's cursor and keyboard, a fingerprint that survives the first script on the page, and a challenge resolver that tells the truth about what happened.
 
 - **Real Chrome, not a headless shell.** Launches branded Chrome with stealth flags and an isolated profile, headless or headful under `Xvfb`.
 - **Fingerprint patches.** Rewrites `navigator`, WebGL, canvas and audio surfaces before the page's own scripts run.
 - **Human-shaped input.** Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling, drawn from a 200-personality catalogue.
 - **Element resolution that survives redesigns.** Explicit selector, then a 9,936-selector heuristic corpus, then DOM tree search, then the REA extension's live selector map.
-- **Challenges with a paper trail.** In-browser solving, a local CPU OCR tier for text CAPTCHAs, six Chrome Web Store resolvers (the REA capture suite is loaded for locator capture, not CAPTCHA solving), a Claude proxy bridge health probe, then provider APIs — each path reports its own outcome, and the outcome is read back from the page rather than taken from the solver's word.
+- **Challenges with a paper trail.** In-browser solving, a local CPU OCR tier for text CAPTCHAs, six Chrome Web Store resolvers (the REA capture suite is loaded for locator capture, not CAPTCHA solving), a Claude proxy bridge health probe, then provider APIs - each path reports its own outcome, and the outcome is read back from the page rather than taken from the solver's word.
 - **Egress control.** Proxy rotation, residential ASN validation, and a per-task recording proxy.
 - **Evidence.** PNG screenshots and a SQLite tool-call ledger, exportable as JSON or CSV.
 - **No reimplementation.** Every tool delegates to an existing [UC-2](https://github.com/usemanusai/UC-2) crate and adds only the MCP surface: typed JSON schemas, session lifetime, and telemetry.
@@ -62,7 +62,7 @@ Point your MCP client at that command. Then:
 
 ## Demos
 
-Real captures from the container image driving the [test lab](https://uc-test.zero-api.dev) — a Cloudflare-hosted set of target pages built for this server. Not a mockup.
+Real captures from the container image driving the [test lab](https://uc-test.zero-api.dev) - a Cloudflare-hosted set of target pages built for this server. Not a mockup.
 
 | Human-like login | Turnstile, solved in the browser |
 | :---: | :---: |
@@ -94,7 +94,7 @@ The lab, with the target pages these clips run against:
 | **Fingerprint patches** | Rewrites `navigator`, WebGL, canvas and audio surfaces before the page's own scripts run. |
 | **Human-shaped input** | Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling, drawn from a 200-personality catalogue. |
 | **Element resolution that survives redesigns** | Explicit selector, then a 9,936-selector heuristic corpus, then DOM tree search, then the REA extension's live selector map. |
-| **Challenge handling with a paper trail** | In-browser solving, a local CPU OCR tier for text CAPTCHAs, six Chrome Web Store resolvers (the REA capture suite is for locator capture, not CAPTCHA solving), a Claude proxy bridge health probe, then provider APIs — each path reports its own outcome. |
+| **Challenge handling with a paper trail** | In-browser solving, a local CPU OCR tier for text CAPTCHAs, six Chrome Web Store resolvers (the REA capture suite is for locator capture, not CAPTCHA solving), a Claude proxy bridge health probe, then provider APIs - each path reports its own outcome. |
 | **Egress control** | Proxy rotation, residential ASN validation, and a per-task recording proxy. |
 | **Evidence** | PNG screenshots and a SQLite tool-call ledger, exportable as JSON or CSV. |
 
@@ -131,13 +131,13 @@ REA capture suite (`uc_env::solvers::SOLVERS`). `mcp_uc_list_solvers` exposes it
 
 | Slug | Handles | Priority | Needs |
 | :--- | :--- | :--- | :--- |
-| `raptor-turnstile` | Turnstile | 12 | — |
-| `captcha-helper` | text, numeric, grid, slider | 20 | — |
-| `captchax` | text | 24 | — |
-| `blazcaptcha` | text | 28 | — |
+| `raptor-turnstile` | Turnstile | 12 | none |
+| `captcha-helper` | text, numeric, grid, slider | 20 | none |
+| `captchax` | text | 24 | none |
+| `blazcaptcha` | text | 28 | none |
 | `auto-captcha-llm` | text, numeric | 32 | BYOK provider, key, model |
-| `rea-extractor` | capture, detection | 36 | — (local unpacked) |
-| `universal-captcha-detector` | detection only | 40 | — |
+| `rea-extractor` | capture, detection | 36 | none (local unpacked) |
+| `universal-captcha-detector` | detection only | 40 | none |
 
 reCAPTCHA, hCaptcha and site-specific login autofill have **no** extension in
 the catalogue; `mcp_uc_list_solvers` reports them under `uncovered_kinds`. That
@@ -154,7 +154,7 @@ built-in records, so an extension can be added, updated, or removed by a pull
 request there. `UC_SOLVER_REGISTRY` names the index (an HTTPS URL or a path) and
 `UC_SOLVER_REGISTRY_OFFLINE=1` skips the network. A registry that cannot be
 reached is reported in the answer under `registry.error` and the built-in
-catalogue is used — a network failure never fails the call.
+catalogue is used - a network failure never fails the call.
 
 `rea-extractor` is the REA capture suite (v4.4.0). It has no store listing: the
 registry publishes it as a hosted archive pinned by SHA-256, so
@@ -182,7 +182,7 @@ resulting IDs under `extensions`.
 service worker once its popup has run, and the packages read their settings from
 that context. `mcp_uc_browser_launch` therefore opens each loaded package's
 `popup.html` in its own page, writes its `chrome.storage` document there, and
-closes it — reporting what it configured under `extension_config`.
+closes it - reporting what it configured under `extension_config`.
 
 ### Local OCR tier
 
@@ -201,9 +201,9 @@ pip install rapidocr onnxruntime     # or build the image with UC_OCR_DEPS=1
 Without them the tier returns no reading and the switchboard moves on, so the
 integration is inert rather than broken.
 
-The tier does not trust a single read. Eleven judges — raw, greyscale, 2x,
+The tier does not trust a single read. Eleven judges - raw, greyscale, 2x,
 greyscale 2x, binarised, binarised inverted, sharpened, ink-band cropped, rotated
-both ways and the detector — vote with their own confidence, and the leading
+both ways and the detector - vote with their own confidence, and the leading
 text must hold 85% of that confidence with at least two judges behind it. A
 second panel of different renderings (greyscale 3x, adaptive threshold, blurred
 rescale, inverted frame, wider rotations, greyscale ink-band crop and the
@@ -236,44 +236,7 @@ concurrent sessions still work. Caller-supplied `session_id` and
 `profile_directory` values must be single safe path components; duplicate
 session ids are rejected before Chrome launches.
 
-```mermaid
-flowchart LR
-  classDef agent fill:#1e1b4b,stroke:#6366f1,color:#e0e7ff,stroke-width:2px;
-  classDef server fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
-  classDef engine fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
-  classDef proxy fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
-  subgraph ARTEX["ARTEX-RAVERSE"]
-  W["Worker goroutine<br/>claims a navigation intent"];
-  end
-  subgraph MCP["uc-mcp server"]
-  T["Tool registry<br/>15 typed tools"];
-  R["Session registry<br/>browser plus CDP page"];
-  D["Telemetry<br/>SQLite tool-call ledger"];
-  end
-  subgraph UC2["UC-2 crates"]
-  B["uc-browser<br/>Chrome kernel and CDP"];
-  K["uc-kernel<br/>9,936-selector corpus"];
-  M["uc-math and uc-personas<br/>interaction models"];
-  C["uc-captcha<br/>solver switchboard"];
-  E["uc-env<br/>profile seeding"];
-  P["uc-reporting<br/>stats and CSV"];
-  end
-  X["ARTEX recording proxy<br/>port 8788"];
-  W -->|"JSON-RPC over STDIO or HTTP"| T;
-  T --> R;
-  T --> D;
-  R --> B;
-  T --> K;
-  T --> M;
-  T --> C;
-  T --> E;
-  T --> P;
-  B -->|"proxied HTTPS"| X;
-  class W agent;
-  class T,R,D server;
-  class B,K,M,C,E,P engine;
-  class X proxy;
-```
+![The session model: an ARTEX worker talks JSON-RPC to the uc-mcp server, which drives the UC-2 crates and the ARTEX recording proxy](docs/assets/session-model.svg)
 
 ## Configuration
 
@@ -332,7 +295,7 @@ passes configuration through the `env` block of its `mcp_servers` row.
 
 - **Cloudflare managed challenges and Turnstile need residential egress.** The
   decision is made from IP reputation, TLS and browser fingerprint, and a
-  proof-of-work token — there is no puzzle to solve, so no browser configuration
+  proof-of-work token - there is no puzzle to solve, so no browser configuration
   changes the outcome from a datacenter ASN. Point the task at a residential or
   mobile egress and the same challenge clears. `mcp_uc_resolve_challenge` reports
   each path's outcome honestly rather than claiming a solve it did not get;
@@ -431,7 +394,7 @@ uses the operator's own connection as egress.
 ### Anti-polling configuration
 
 ARTEX classifies `mcp__*` tools automatically, so the overrides below are
-optional. They matter when a tool's name alone would mislead the classifier —
+optional. They matter when a tool's name alone would mislead the classifier -
 `mcp_uc_resolve_challenge` blocks for tens of seconds and must not count as a
 polling streak.
 

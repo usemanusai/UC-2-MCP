@@ -63,8 +63,8 @@ server and a larger screenshot surface.
 
 ## 2. Register the runner profile
 
-The runner reads `ARTEX_MCP_PROFILES_FILE` at startup. The profile — not the
-database row — is authoritative for sandboxed execution:
+The runner reads `ARTEX_MCP_PROFILES_FILE` at startup. The profile - not the
+database row - is authoritative for sandboxed execution:
 
 ```json
 {
@@ -94,7 +94,7 @@ services:
 ```
 
 `memory_mib: 4096` is deliberate. Chrome needs roughly 300 MB per renderer plus
-the profile cache, and the container's memory limit is the whole budget — there
+the profile cache, and the container's memory limit is the whole budget - there
 is no swap.
 
 ## 3. Register the server in the panel
@@ -114,7 +114,7 @@ VALUES (
 ```
 
 The name must match the profile key (`uc`). Then bind it to the agent through the
-existing MCP visibility settings. Tools are discovered on the first task run —
+existing MCP visibility settings. Tools are discovered on the first task run -
 Global Refresh cannot see task-local tools without a task, and standalone chat
 without a task context never starts a container.
 
@@ -284,7 +284,7 @@ cp -r skills/captcha-vision-solve /opt/artex/skills/
 
 It covers reCAPTCHA v2 and enterprise image grids, hCaptcha image grids, and any
 "select all images with X" widget. It does **not** cover Cloudflare managed
-challenges, Turnstile, or reCAPTCHA v3 — those show no puzzle, so there is
+challenges, Turnstile, or reCAPTCHA v3 - those show no puzzle, so there is
 nothing to classify and the skill says so instead of burning attempts. The
 blocker there is the egress ASN, which is the subject of the section above.
 
@@ -334,7 +334,7 @@ Measured on the test lab (`/challenge`, `managed_challenge` WAF rule):
 
 The VPS egress is `AS24940 Hetzner Online GmbH`. Cloudflare scores a datacenter
 ASN as a bot, so the challenge never clears from it no matter what the browser
-does — the deciding variable is the egress IP, not the browser mode. The same
+does - the deciding variable is the egress IP, not the browser mode. The same
 page clears immediately for a real browser on a residential connection, which
 proves the WAF rule and the lab are correct.
 
@@ -363,7 +363,7 @@ So: launch with `headless_mode: false` (a managed challenge is a real browser
 check, and headful is the closer match), and route the task through a
 residential or mobile egress with `mcp_uc_configure_proxy` or the profile's
 `egress_proxy`. Without that, treat a persistent interstitial as an
-egress-reputation signal rather than a solver bug — `mcp_uc_resolve_challenge`
+egress-reputation signal rather than a solver bug - `mcp_uc_resolve_challenge`
 reports `detected: "interstitial"` with `outcome: "failed"` and a hint saying so.
 
 The same holds for a real Turnstile widget. An invisible-mode widget on a
@@ -381,7 +381,7 @@ penetration-test traffic, and the rest hand out the same datacenter ranges
 Cloudflare already scores as bots.
 
 What does work is a connection you already have. `scripts/residential-egress-proxy.js`
-is a dependency-free HTTP CONNECT proxy for a machine on a residential line —
+is a dependency-free HTTP CONNECT proxy for a machine on a residential line -
 a laptop, or a phone hotspot:
 
 ```sh
@@ -403,7 +403,7 @@ ARTEX_EGRESS_PROXY_URL=http://172.17.0.1:8899
 
 The proxy requires `Proxy-Authorization: Basic`, because a tunnelled port with
 no authentication is an open relay. **Chrome's `--proxy-server` flag rejects
-credentials in the URL** — passing `http://user:<token>@172.17.0.1:8899` fails
+credentials in the URL** - passing `http://user:<token>@172.17.0.1:8899` fails
 the navigation with `net::ERR_NO_SUPPORTED_PROXIES`, and there is no flag that
 supplies proxy credentials instead. So a proxy the browser reaches directly has
 to run without auth, and the protection has to come from where it listens:
@@ -482,7 +482,7 @@ node scripts/residential-egress-proxy.js --port 8899 --host 172.17.0.1 \
 
 `mode: "rotating"` picks a different entry per request; `static` keeps insertion
 order, and any other mode is rejected. `validate_asn` probes each usable entry's
-ASN and reports whether it is residential, which is the check that matters — a
+ASN and reports whether it is residential, which is the check that matters - a
 provider's "residential" pool can still hand out hosting ranges.
 
 For a sticky session across a login flow, most providers encode the session in
@@ -490,16 +490,16 @@ the password field (`session-abc123`), so keep `mode: "static"` and one entry,
 and pass that upstream URL to `--upstream`.
 
 Beyond the trial, residential traffic is billed per gigabyte and browser work is
-cheap by that measure — a task that loads a few hundred pages moves a few
+cheap by that measure - a task that loads a few hundred pages moves a few
 megabytes. That is a cost decision for the operator, not a technical one.
 
 ### Credentials
 
 The runner profile rejects credential-shaped environment names, so
 `UC_CAPTCHA_API_KEY`, `UC_AI_API_KEY` and friends cannot be set there. That
-leaves the extension resolvers that need no secrets — `raptor-turnstile`,
+leaves the extension resolvers that need no secrets - `raptor-turnstile`,
 `captcha-helper`, `captchax`, `blazcaptcha`, `rea-extractor`,
-`universal-captcha-detector` — plus the in-browser path.
+`universal-captcha-detector` - plus the in-browser path.
 
 For the provider API path, pass `api_key` in the `mcp_uc_resolve_challenge`
 call; for a BYOK solver, pass `solver_secrets` in the same call. Both are tool

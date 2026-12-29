@@ -18,12 +18,12 @@ The tag must match the `uc-mcp` crate version in `Cargo.toml`
 
 The workflow does the rest:
 
-1. **verify** — checks the tag against the crate version, then runs
+1. **verify** - checks the tag against the crate version, then runs
    `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, the egress
    bridge Python tests, the STDIO conformance smoke test, the HTTP transport and
    CLI checks, the browser end-to-end pass, and the solver-extension end-to-end
    pass.
-2. **publish** — builds the ARTEX-RAVERSE MCP runtime base from the commit in
+2. **publish** - builds the ARTEX-RAVERSE MCP runtime base from the commit in
    `ARTEX_RAVERSE_REF`, builds this image on top of it with `UC_OCR_DEPS=1`,
    pushes `ghcr.io/usemanusai/uc-2-mcp` with the version, `major.minor`,
    `major`, and `latest` tags (for `v2.0.0`: `2.0.0`, `2.0`, `2`, `latest`).
