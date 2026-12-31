@@ -82,11 +82,11 @@ A WAF managed challenge has no widget to click, so it clears on the browser's ow
 
 The text CAPTCHA never leaves the machine: the local OCR tier captures the image, runs an eleven-judge panel over it, confirms the reading with a second panel of different renderings, types the answer and submits. The hCaptcha checkbox is the same click with the solver extensions loaded in the profile.
 
-| Inpainting slider, solved in the page | Slider verify, T001 |
+| Inpainting slider, solved in the page | Slider verified |
 | :---: | :---: |
-| ![Inpainting slider located and dragged by the local inpainting-slider solver](docs/assets/inpainting-slider.gif) | ![The slider verify answering T001](docs/assets/inpainting-slider-verified.png) |
+| ![Inpainting slider located and dragged by the local inpainting-slider solver](docs/assets/inpainting-slider.gif) | ![The slider widget showing Verified](docs/assets/inpainting-slider-verified.png) |
 
-A live login on a production site, not the lab (identifying details masked): `mcp_uc_resolve_challenge` with `captcha_kind: "slider"` activates the unpacked `inpainting-slider` extension, which reads the background and piece images, locates the inpainted gap (target 198.89 px, `continuity(margin=2.58)`) and publishes the target and handle geometry on `#uc-inpainting-slider-status`; the tool drags the handle through CDP `Input.dispatchMouseEvent` so Chrome marks every move trusted, the verify answers `T001`, and the login lands on the account page.
+`mcp_uc_resolve_challenge` with `captcha_kind: "slider"` activates the unpacked `inpainting-slider` extension on the lab's `/slider` target, an Aliyun Captcha 2.0 inpainting slider rebuilt for the lab: the extension reads the background and piece images, locates the inpainted gap (target 126.67 px, `ghost+continuity(127,126)`) and publishes the target and handle geometry on `#uc-inpainting-slider-status`; the tool drags the handle through CDP `Input.dispatchMouseEvent` so Chrome marks every move trusted, the verify answers `T001`, the widget shows Verified, and the page moves on to `/slider/ok`.
 
 The lab, with the target pages these clips run against:
 
