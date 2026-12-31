@@ -62,25 +62,25 @@ Point your MCP client at that command. Then:
 
 ## Demos
 
-Real captures from the container image driving the [test lab](https://uc-test.zero-api.dev) - a Cloudflare-hosted set of target pages built for this server. Not a mockup.
+Real captures from the container image driving the [test lab](https://uc-test.zero-api.dev) - a Cloudflare-hosted set of target pages built for this server. Not a mockup. Every target page shows a live status panel in the bottom-left corner while it runs, mirroring what it is waiting for and what it received.
 
 | Human-like login | Turnstile, solved in the browser |
 | :---: | :---: |
 | ![Human-like login against the test lab](docs/assets/login.gif) | ![Turnstile solved in the browser](docs/assets/turnstile.gif) |
 
-`mcp_uc_interact_human` types with Gaussian inter-key timing and submits; the lab sets a session cookie and redirects to the protected page. `mcp_uc_resolve_challenge` on `/turnstile-real` solves the real Turnstile site key in the browser and hands the token to the page.
+`mcp_uc_interact_human` types with Gaussian inter-key timing and submits; the lab sets a session cookie and redirects to the protected page. On `/turnstile-real` the same human-like click lands on the real Turnstile site key's checkbox through a residential egress, the widget issues a token, and Verify posts it to Cloudflare's siteverify, which answers success.
 
 | Cloudflare managed challenge | reCAPTCHA v2 |
 | :---: | :---: |
 | ![Managed challenge cleared](docs/assets/challenge.gif) | ![reCAPTCHA v2 checkbox cleared](docs/assets/recaptcha.gif) |
 
-A WAF managed challenge has no widget to click, so it clears on the browser's own score. The reCAPTCHA checkbox is clicked with a Bézier cursor path and the token is read back from the page.
+`/challenge` sits behind a real Cloudflare WAF managed challenge: `mcp_uc_resolve_challenge` clears the interstitial through a residential egress and the origin's page loads. On `/recaptcha` the checkbox is clicked with a Bézier cursor path and the token is read back from the page.
 
 | hCaptcha | Text CAPTCHA, read on the CPU |
 | :---: | :---: |
 | ![hCaptcha checkbox cleared](docs/assets/hcaptcha.gif) | ![Text CAPTCHA read by the local OCR tier](docs/assets/text-captcha.gif) |
 
-The text CAPTCHA never leaves the machine: the local OCR tier captures the image, runs an eleven-judge panel over it, confirms the reading with a second panel of different renderings, types the answer and submits. The hCaptcha checkbox is the same click with the solver extensions loaded in the profile.
+The text CAPTCHA never leaves the machine: the local OCR tier captures the image, runs an eleven-judge panel over it, confirms the reading with a second panel of different renderings, types the answer and submits. The hCaptcha checkbox is the same human-like click.
 
 | Inpainting slider, solved in the page | Slider verified |
 | :---: | :---: |
