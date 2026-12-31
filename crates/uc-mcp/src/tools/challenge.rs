@@ -333,15 +333,27 @@ fn widget_probe_script(kind: CaptchaKind) -> Option<String> {
             r#".cf-turnstile, iframe[src*="challenges.cloudflare.com"]"#,
             "cf-turnstile-response",
         ),
+        // Aliyun Captcha 2.0 marks its popup with window-show only while the
+        // slider is on screen; the remaining selectors cover the slider
+        // families that draw their widget in the page (GeeTest, nc, generic).
+        CaptchaKind::Slider => (
+            r##"#aliyunCaptcha-window-popup.window-show, .aliyun-captcha.window-show, .geetest_panel, .nc_wrapper, .slider-verify"##,
+            "",
+        ),
         _ => return None,
     };
     let widget = format!("{widget:?}");
+    // The slider families issue no hidden token field: the widget leaving the
+    // page is the only page-side signal that the answer was accepted.
+    let token = if field.is_empty() {
+        "false".to_string()
+    } else {
+        format!(
+            "(() => {{ const f = document.querySelector('textarea[name=\"{field}\", input[name=\"{field}\"]'); return !!(f && f.value); }})()"
+        )
+    };
     Some(format!(
-        "(() => {{ \
-           const widget = document.querySelector({widget}); \
-           const field = document.querySelector('textarea[name=\"{field}\"], input[name=\"{field}\"]'); \
-           return {{ widget: !!widget, token: !!(field && field.value) }}; \
-         }})()",
+        "(() => {{ const widget = document.querySelector({widget}); const token = {token}; return {{ widget: !!widget, token }}; }})()"
     ))
 }
 
@@ -459,6 +471,214 @@ async fn poll_for_clear(
     (cleared, widget_seen, token_seen, polls)
 }
 
+/// Status node the inpainting-slider extension publishes on the page.
+const SLIDER_STATUS_SELECTOR: &str = "#uc-inpainting-slider-status";
+
+/// Read the slider extension's published status, or None before it publishes.
+async fn slider_status(session: &mut crate::session::BrowserSession) -> Option<Value> {
+    let script = format!(
+        "(() => {{ const el = document.querySelector({selector}); if (!el) return null; return Object.assign({{}}, el.dataset); }})()",
+        selector = json_string(SLIDER_STATUS_SELECTOR)
+    );
+    session
+        .cdp
+        .evaluate(&script, false)
+        .await
+        .ok()
+        .filter(Value::is_object)
+}
+
+/// JSON-quote a string for embedding in a probe script.
+fn json_string(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+/// Cooperate with the inpainting-slider extension on a slider challenge.
+///
+/// The extension locates the inpainted gap, publishes the target piece offset
+/// and the slider handle geometry on its status node, and watches the verify
+/// response. In external drag mode the pointer is driven from here through
+/// Input.dispatchMouseEvent so Chrome marks every move trusted; the extension
+/// then reports the verify code and refreshes an ambiguous instance. Each
+/// attempt is driven once, and the loop ends on solved, failed, or the deadline.
+async fn drive_slider_extension(
+    session: &mut crate::session::BrowserSession,
+    timeout: Duration,
+) -> Value {
+    let deadline = std::time::Instant::now() + timeout;
+    let mut drags: Vec<Value> = Vec::new();
+    let mut last_attempt: Option<String> = None;
+    let mut state = "timeout".to_string();
+    let mut verify_code: Option<String> = None;
+    let mut last_error: Option<String> = None;
+    let mut polls = 0u32;
+    let mut saw_status = false;
+    let mut navigation: Option<String> = None;
+    let mut trace: Vec<Value> = Vec::new();
+    let mut last_trace = String::new();
+    let start_url = session.cdp.current_url().await.unwrap_or_default();
+    while std::time::Instant::now() < deadline {
+        polls += 1;
+        // The verify passing moves the page on, and the extension's status node
+        // goes with the old document (a fresh page publishes its own idle
+        // status). A URL change is therefore the success signal, whether or not
+        // a status node is present.
+        let current_url = session.cdp.current_url().await.unwrap_or_default();
+        if !start_url.is_empty() && !current_url.is_empty() && current_url != start_url {
+            state = "solved".to_string();
+            navigation = Some(current_url);
+            break;
+        }
+        let Some(status) = slider_status(session).await else {
+            tokio::time::sleep(Duration::from_millis(750)).await;
+            continue;
+        };
+        let snapshot = format!(
+            "{}#{} {}",
+            status.get("state").and_then(Value::as_str).unwrap_or(""),
+            status.get("attempt").and_then(Value::as_str).unwrap_or(""),
+            status
+                .get("verifyCode")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+        );
+        if snapshot != last_trace && trace.len() < 60 {
+            last_trace = snapshot.clone();
+            trace.push(json!({
+                "poll": polls,
+                "state": status.get("state").cloned().unwrap_or(Value::Null),
+                "attempt": status.get("attempt").cloned().unwrap_or(Value::Null),
+                "verify_code": status.get("verifyCode").cloned().unwrap_or(Value::Null),
+                "target": status.get("target").cloned().unwrap_or(Value::Null),
+                "why": status.get("why").cloned().unwrap_or(Value::Null),
+                "mode": status.get("mode").cloned().unwrap_or(Value::Null),
+                "log": status.get("log").cloned().unwrap_or(Value::Null),
+            }));
+        }
+        saw_status = true;
+        let current = status
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let attempt = status
+            .get("attempt")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let mode = status
+            .get("mode")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let code = status
+            .get("verifyCode")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if !code.is_empty() {
+            verify_code = Some(code);
+        }
+        if let Some(message) = status.get("error").and_then(Value::as_str) {
+            if !message.is_empty() {
+                last_error = Some(message.to_string());
+            }
+        }
+        match current.as_str() {
+            "solved" => {
+                state = "solved".to_string();
+                break;
+            }
+            "failed" => {
+                state = "failed".to_string();
+                break;
+            }
+            "ready" if mode == "external" && last_attempt.as_deref() != Some(attempt.as_str()) => {
+                last_attempt = Some(attempt.clone());
+                let target = status
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .and_then(|value| value.parse::<f64>().ok());
+                let handle_x = status
+                    .get("handleX")
+                    .and_then(Value::as_str)
+                    .and_then(|value| value.parse::<f64>().ok());
+                let handle_y = status
+                    .get("handleY")
+                    .and_then(Value::as_str)
+                    .and_then(|value| value.parse::<f64>().ok());
+                let piece_selector = status
+                    .get("pieceSelector")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or(uc_browser::slider::ALIYUN_PIECE_SELECTOR);
+                match (target, handle_x, handle_y) {
+                    (Some(target), Some(handle_x), Some(handle_y)) => {
+                        let options = uc_browser::slider::DragOptions {
+                            piece_selector: piece_selector.to_string(),
+                            ..uc_browser::slider::DragOptions::default()
+                        };
+                        match uc_browser::slider::drag_piece(
+                            &mut session.cdp,
+                            (handle_x, handle_y),
+                            target,
+                            &options,
+                        )
+                        .await
+                        {
+                            Ok(report) => {
+                                let mut entry = report.to_json();
+                                entry["attempt"] = json!(attempt);
+                                drags.push(entry);
+                            }
+                            Err(error) => last_error = Some(error.to_string()),
+                        }
+                    }
+                    _ => {
+                        last_error =
+                            Some("slider status carried no target or handle geometry".to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+    json!({
+        "state": state,
+        "verify_code": verify_code,
+        "drags": drags,
+        "polls": polls,
+        "published": saw_status,
+        "navigation": navigation,
+        "trace": trace,
+        "error": last_error,
+    })
+}
+
+/// Wait for a solver extension to clear the challenge.
+///
+/// Slider challenges have no token field to read: the inpainting-slider
+/// extension reports its own state and the MCP session drives the trusted
+/// pointer for it, so this path cooperates with the extension instead of
+/// polling a widget that only leaves the page after the verify succeeds.
+async fn await_extension_clear(
+    session: &mut crate::session::BrowserSession,
+    kind: CaptchaKind,
+    timeout: Duration,
+) -> (bool, bool, bool, u32, Option<Value>) {
+    if kind != CaptchaKind::Slider {
+        let (cleared, widget_seen, token_seen, polls) =
+            poll_for_clear(session, kind, timeout).await;
+        return (cleared, widget_seen, token_seen, polls, None);
+    }
+    let report = drive_slider_extension(session, timeout).await;
+    let cleared = report.get("state").and_then(Value::as_str) == Some("solved");
+    let widget_seen = widget_present(&mut session.cdp, kind).await;
+    let polls = report.get("polls").and_then(Value::as_u64).unwrap_or(0) as u32;
+    (cleared, widget_seen, false, polls, Some(report))
+}
+
 /// Activate a solver extension and wait for it to clear the challenge.
 async fn resolve_via_extension(
     session: &mut crate::session::BrowserSession,
@@ -540,25 +760,26 @@ async fn resolve_via_extension(
             .iter()
             .any(|entry| entry.get("loaded").and_then(Value::as_bool) == Some(true));
         if operator_loaded {
-            let (cleared, widget_seen, token_seen, polls) =
-                poll_for_clear(session, kind, timeout).await;
+            let (cleared, widget_seen, token_seen, polls, slider) =
+                await_extension_clear(session, kind, timeout).await;
             let mut step = json!({
-                "path": "extension",
-                "activated": true,
-                "captcha_kind": kind.as_str(),
-                "host": host,
-                "solver": null,
-                "operator_supplied": true,
-                "newly_loaded": newly_loaded,
-                "loaded_solvers": loaded_solvers,
-                "missing_secrets": [],
-                "storage_documents_written": 0,
-                "storage_error": null,
-                "cleared": cleared,
-                "widget_present": widget_seen,
-                "token_present": token_seen,
-                "polls": polls,
-            });
+                    "path": "extension",
+                    "activated": true,
+                    "captcha_kind": kind.as_str(),
+                    "host": host,
+                    "solver": null,
+                    "operator_supplied": true,
+                    "newly_loaded": newly_loaded,
+                    "loaded_solvers": loaded_solvers,
+                    "missing_secrets": [],
+                    "storage_documents_written": 0,
+                    "storage_error": null,
+                    "cleared": cleared,
+                    "widget_present": widget_seen,
+                    "token_present": token_seen,
+                    "polls": polls,
+            "slider": slider,
+                });
             if let Some(note) = unverifiable_family_note(kind) {
                 step["note"] = json!(note);
             }
@@ -606,7 +827,8 @@ async fn resolve_via_extension(
     }
 
     // Give the extension time to act, then check whether the challenge cleared.
-    let (cleared, widget_seen, token_seen, polls) = poll_for_clear(session, kind, timeout).await;
+    let (cleared, widget_seen, token_seen, polls, slider) =
+        await_extension_clear(session, kind, timeout).await;
 
     let mut step = json!({
         "path": "extension",
@@ -628,6 +850,7 @@ async fn resolve_via_extension(
         "widget_present": widget_seen,
         "token_present": token_seen,
         "polls": polls,
+        "slider": slider,
     });
     if let Some(note) = unverifiable_family_note(kind) {
         step["note"] = json!(note);
@@ -1407,7 +1630,15 @@ mod tests {
     fn image_families_have_no_widget_to_probe() {
         assert!(widget_probe_script(CaptchaKind::ImageText).is_none());
         assert!(widget_probe_script(CaptchaKind::ImageGrid).is_none());
-        assert!(widget_probe_script(CaptchaKind::Slider).is_none());
+        assert!(widget_probe_script(CaptchaKind::NumericText).is_none());
+    }
+
+    #[test]
+    fn the_slider_probe_watches_the_widget_and_reads_no_token() {
+        let slider = widget_probe_script(CaptchaKind::Slider).expect("slider probe");
+        assert!(slider.contains("aliyunCaptcha-window-popup"));
+        assert!(slider.contains("window-show"));
+        assert!(slider.contains("const token = false"));
     }
 
     #[test]
@@ -1478,7 +1709,6 @@ mod tests {
             CaptchaKind::ImageText,
             CaptchaKind::ImageGrid,
             CaptchaKind::NumericText,
-            CaptchaKind::Slider,
         ] {
             let (clear, label) = in_browser_verdict(kind, SolveOutcome::NotDetected, false, false);
             assert!(!clear, "{}", kind.as_str());
@@ -1490,6 +1720,7 @@ mod tests {
             );
         }
         assert!(unverifiable_family_note(CaptchaKind::Turnstile).is_none());
+        assert!(unverifiable_family_note(CaptchaKind::Slider).is_none());
     }
 
     #[test]

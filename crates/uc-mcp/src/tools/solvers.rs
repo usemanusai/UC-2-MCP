@@ -375,8 +375,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_catalogue_has_seven_solvers() {
-        assert_eq!(catalogue().len(), 7);
+    fn the_catalogue_has_eight_solvers() {
+        assert_eq!(catalogue().len(), 8);
     }
 
     #[test]
@@ -406,7 +406,7 @@ mod tests {
         let turnstile = select_solver(CaptchaKind::Turnstile, None, None).unwrap();
         assert_eq!(turnstile.slug, "raptor-turnstile");
         let slider = select_solver(CaptchaKind::Slider, None, None).unwrap();
-        assert_eq!(slider.slug, "captcha-helper");
+        assert_eq!(slider.slug, "inpainting-slider");
     }
 
     #[test]

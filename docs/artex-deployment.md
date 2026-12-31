@@ -213,6 +213,14 @@ pins it in the profile. A `local` record still loads in place from `UC_REA_EXTEN
 `mcp_uc_resolve_challenge` with `resolution: "extension"` activates the matching
 one and waits for a token.
 
+The inpainting slider solver is the exception: `inpainting-slider` is a local
+record that needs no download. The image copies
+`vendor/UC-2/chrome_extensions/inpainting_slider` to
+`/opt/uc-extensions/inpainting_slider` at build time and the built-in record
+points there; `UC_INPAINTING_SLIDER_EXTENSION_DIR` (the
+`UC_<SLUG>_EXTENSION_DIR` rule with hyphens as underscores) overrides it on a
+checkout.
+
 That download is ordinary HTTPS egress, so the task's scope must allow the hosts
 it touches:
 

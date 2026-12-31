@@ -90,6 +90,12 @@ RUN if [ "$UC_OCR_DEPS" = "1" ]; then \
 ENV PATH=/opt/uc-ocr/venv/bin:$PATH \
     PYTHONPATH=/opt/uc-ocr
 
+# The unpacked inpainting slider solver ships with the image: the built-in
+# catalogue points at /opt/uc-extensions/inpainting_slider, so the slider
+# family needs no download and no mount. UC_INPAINTING_SLIDER_EXTENSION_DIR
+# overrides the path on a checkout.
+COPY vendor/UC-2/chrome_extensions/inpainting_slider /opt/uc-extensions/inpainting_slider
+
 # ARTEX runs MCP containers as 10001:10001 with a read-only rootfs. Chrome needs
 # a writable home for its crash database; /home/exec is the tmpfs ARTEX mounts
 # for exactly this.

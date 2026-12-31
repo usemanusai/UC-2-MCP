@@ -221,6 +221,9 @@ pub async fn interact_human(state: &ServerState, args: InteractHumanArgs) -> Too
 
     let session_id = session.id.clone();
     let persona_label = session.persona.temperament.clone();
+    // A hidden tab never paints a frame, and every human-shaped action waits on
+    // one, so the tab is focused before anything else happens.
+    let foreground = session.cdp.bring_to_front().await.unwrap_or(false);
 
     match action {
         InteractionAction::Click => {
@@ -284,6 +287,7 @@ pub async fn interact_human(state: &ServerState, args: InteractHumanArgs) -> Too
                 "action": "click",
                 "selector": selector,
                 "persona": persona_label,
+                "foreground": foreground,
                 "cursor": {
                     "start": {"x": start.0, "y": start.1},
                     "target": {"x": target.x, "y": target.y},
@@ -334,6 +338,7 @@ pub async fn interact_human(state: &ServerState, args: InteractHumanArgs) -> Too
                 "action": "type",
                 "selector": selector,
                 "persona": persona_label,
+                "foreground": foreground,
                 "characters": stats.characters,
                 "wpm": stats.wpm,
                 "corrections": stats.corrections,
@@ -349,6 +354,7 @@ pub async fn interact_human(state: &ServerState, args: InteractHumanArgs) -> Too
                 "session_id": session_id,
                 "action": "scroll",
                 "persona": persona_label,
+                "foreground": foreground,
                 "amount_px": stats.amount,
                 "steps": stats.steps,
                 "direction": stats.direction,
