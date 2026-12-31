@@ -62,7 +62,7 @@ Point your MCP client at that command. Then:
 
 ## Demos
 
-Real captures from the container image driving the [test lab](https://uc-test.zero-api.dev) - a Cloudflare-hosted set of target pages built for this server. Not a mockup. Every target page shows a live status panel in the bottom-left corner while it runs, mirroring what it is waiting for and what it received.
+Real captures from the container image driving the [test lab](https://uc-test.zero-api.dev) - a Cloudflare-hosted set of target pages built for this server. Not a mockup. Every target page shows a live status panel in the bottom-left corner while it runs, mirroring what it is waiting for and what it received. The challenge targets also drive themselves for a visitor: when no agent is attached to the session, the page asks the worker for the answer or waits for the widget, fills the form and moves on without help. `/turnstile` and `/turnstile-invisible` finish without a tap, `/text-captcha` is read by the worker (`POST /text-captcha/solve`) and typed in by the page, hCaptcha is requested through its JavaScript API, and the targets whose vendor widget needs a human tap (`/turnstile-real`, `/turnstile-interactive`, `/recaptcha`) say so and complete as soon as the tap lands. `/turnstile-block` ends on its expected error and drops the widget instead of retrying. The clips below are recorded with the MCP driving the session, which is why the pages wait for the tool.
 
 | Human-like login | Turnstile, solved in the browser |
 | :---: | :---: |
@@ -80,7 +80,7 @@ Real captures from the container image driving the [test lab](https://uc-test.ze
 | :---: | :---: |
 | ![hCaptcha checkbox cleared](docs/assets/hcaptcha.gif) | ![Text CAPTCHA read by the local OCR tier](docs/assets/text-captcha.gif) |
 
-The text CAPTCHA never leaves the machine: the local OCR tier captures the image, runs an eleven-judge panel over it, confirms the reading with a second panel of different renderings, types the answer and submits. The hCaptcha checkbox is the same human-like click.
+The text CAPTCHA never leaves the machine: the local OCR tier captures the image, runs an eleven-judge panel over it, confirms the reading with a second panel of different renderings, types the answer and submits. The hCaptcha checkbox is the same human-like click. Both pages also solve themselves for a visitor: the text CAPTCHA page asks the worker for the answer it issued, types it and submits, and the hCaptcha page requests its token through hCaptcha's JavaScript API.
 
 | Inpainting slider, solved in the page | Slider verified |
 | :---: | :---: |
