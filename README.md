@@ -102,16 +102,16 @@ The lab, with the target pages these clips run against:
 
 | Tool | What it does |
 | :--- | :--- |
-| `mcp_uc_browser_launch` | Starts Chrome with stealth flags, an isolated profile, and the egress proxy; attaches a CDP page session. |
-| `mcp_uc_browser_stealth` | Applies the navigator/WebGL/canvas/audio patches to the current document and every later one. |
+| `mcp_uc_browser_launch` | Starts Chrome with stealth flags, an isolated profile, and the egress proxy; attaches a CDP page session. A headless launch without a caller UA gets the branded desktop User-Agent and a 1920x1080 window, tabs opened by extensions are pruned, and the driven tab is brought to the front (`user_agent`, `headless_user_agent_patched`, `tabs_before_prune`, `tabs_after_prune`, `primary_tab`, `foreground`). |
+| `mcp_uc_browser_stealth` | Applies the navigator/WebGL/canvas/audio patches to the current document and every later one. `apply_patches: false` registers a no-op and `exclude_hosts` keeps the patches off named hosts: the canvas and WebGL perturbation is itself a risk signal, so a solver runs this after the captcha rather than before it. |
 | `mcp_uc_locate_element` | Four-tier resolution: explicit selector, 9,936-selector corpus, DOM tree search, REA live selector map; `frame_path` (numeric iframe indexes) restricts resolution to one iframe path. |
 | `mcp_uc_extract_accessibility_tree` | Returns the page's accessibility node graph, with `max_depth` derived from parent links. |
 | `mcp_uc_interact_human` | Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling; selector actions resolve in the main document and same-origin iframes. |
-| `mcp_uc_resolve_challenge` | In-browser solving, the local CPU OCR tier, the solver extensions, the Claude proxy bridge health probe, then provider APIs. |
+| `mcp_uc_resolve_challenge` | In-browser solving, the local CPU OCR tier, the solver extensions, the Claude proxy bridge health probe, then provider APIs. For `captcha_kind: "slider"` the `inpainting-slider` extension locates the gap, publishes the target and handle geometry on `#uc-inpainting-slider-status`, and the tool drives the trusted pointer through CDP, reporting the extension's verdict under `slider`. |
 | `mcp_uc_configure_proxy` | Loads and rotates proxies (`mode` must be `static` or `rotating`), validates residential ASN quality, reports the egress binding. Rejects credentialed entries; chain through `scripts/residential-egress-proxy.js --allow-no-auth --upstream`. |
 | `mcp_uc_seed_session` | Writes Chrome `Preferences`, downloads and installs solver packages, prepares an isolated profile. |
 | `mcp_uc_list_solvers` | Lists the solver extensions with their capabilities, host scopes, and required credentials. Merges the external registry over the built-in catalogue once per process and reports whether that succeeded. |
-| `mcp_uc_capture_page_evidence` | Asks the REA extension for the login form's six-strategy selectors and the passive anti-bot verdict, as one evidence record. `include_snapshot` adds the page's `innerHTML`/`outerHTML`, visible text, every form, storage key names, resource hosts, and a post-login verdict. |
+| `mcp_uc_capture_page_evidence` | Asks the REA extension for the login form's six-strategy selectors and the passive anti-bot verdict, as one evidence record. `include_snapshot` adds the page's `innerHTML`/`outerHTML`, visible text, every form, storage key names, resource hosts, and a post-login verdict. When REA does not answer and `allow_dom_fallback` is on (default), the same verdict, selectors, and snapshot are read from the DOM over CDP and the record reports `"solver": "dom-probe"` with the bridge error in `fallback_reason`; the live selector map is REA-only and reported as unavailable. |
 | `mcp_uc_export_telemetry` | Exports tool-call records and solver statistics as JSON or CSV. |
 | `mcp_uc_navigate` | Navigates and waits for `readyState === "complete"`. |
 | `mcp_uc_screenshot` | Captures a PNG inline or to disk for evidence binding; `full_page` captures the full scrollable page. |
@@ -125,13 +125,15 @@ corpus, or interaction model is reimplemented here.
 ## Solver extensions
 
 UC-2 ships a curated catalogue of six Chrome Web Store resolvers plus the
-REA capture suite (`uc_env::solvers::SOLVERS`). `mcp_uc_list_solvers` exposes it,
+REA capture suite and the local inpainting slider solver
+(`uc_env::solvers::SOLVERS`, eight records). `mcp_uc_list_solvers` exposes it,
 `mcp_uc_seed_session` downloads and installs packages, and
 `mcp_uc_resolve_challenge` activates one through the `Extensions` CDP domain.
 
 | Slug | Handles | Priority | Needs |
 | :--- | :--- | :--- | :--- |
 | `raptor-turnstile` | Turnstile | 12 | none |
+| `inpainting-slider` | slider, detection | 16 | none (local unpacked) |
 | `captcha-helper` | text, numeric, grid, slider | 20 | none |
 | `captchax` | text | 24 | none |
 | `blazcaptcha` | text | 28 | none |
@@ -164,6 +166,31 @@ still point `UC_REA_EXTENSION_DIR` at an unpacked directory and a `local`
 record loads it in place instead. Either way its `chrome.storage.local`
 document carries the target host and path (`ucTargetHost`, `ucTargetPath`) so
 the capture run is scoped to the page under validation.
+
+`inpainting-slider` is the UC inpainting slider solver
+(`vendor/UC-2/chrome_extensions/inpainting_slider`): a Manifest V3 extension that
+detects the slider popup, reads the background and piece images, locates the
+inpainted gap with eleven cues fused into the continuity score and the ghost
+fill curve plus a parabolic sub-pixel refinement, drives the handle with piece-position feedback
+and a slope-tracked bracket refinement, reads the verify response through a
+main-world fetch/XHR hook, and refreshes an ambiguous or rejected instance. It
+has no store listing: the image ships it at
+`/opt/uc-extensions/inpainting_slider` and the built-in record points there.
+On activation the tool writes `ucTargetHost`, `ucAutoSolve: true` and
+`ucDragMode: "external"` into its `chrome.storage.local`; the extension then
+publishes the target and handle geometry on `#uc-inpainting-slider-status` and
+`mcp_uc_resolve_challenge` drags the piece through `Input.dispatchMouseEvent`
+so Chrome marks every move trusted. Without an MCP driver the extension drags
+in the page with synthetic pointer events (`ucDragMode: "synthetic"`), and it
+falls back to that when no driver picks the target up. The tool reports the
+run under `slider`: `state`, `verify_code`, `navigation`, `polls`, `published`,
+`error`, one `drags` entry per trusted drag (`attempt`, `target`, `dx`,
+`final_piece`, `residual_px`, `steps`, `elapsed_ms`, `aborted`, `piece_track`)
+and a `trace` of the extension's published states (`poll`, `state`, `attempt`,
+`verify_code`, `target`, `why`, `mode`, `log`). The extension's verify codes
+are Aliyun's: `T001` pass,
+`F015` wrong position, `F001` risk-policy block, `F024` automated input
+detected.
 
 Solver credentials come from the environment (`UC_AI_PROVIDER`, `UC_AI_API_KEY`, ...)
 or from the `solver_secrets` argument, which overrides the environment per call.
@@ -276,6 +303,7 @@ passes configuration through the `env` block of its `mcp_servers` row.
 | `UC_SOLVER_REGISTRY` | published registry URL | Solver index URL or path. |
 | `UC_SOLVER_REGISTRY_OFFLINE` | unset | `1` skips the registry network fetch. |
 | `UC_REA_EXTENSION_DIR` | `%USERPROFILE%\.mcp\rea-chrome-extension` | Unpacked REA capture extension directory. |
+| `UC_INPAINTING_SLIDER_EXTENSION_DIR` | `/opt/uc-extensions/inpainting_slider` | Unpacked inpainting slider solver directory. Any local solver can be redirected with `UC_<SLUG>_EXTENSION_DIR`. |
 | `UC_AI_PROVIDER` | unset | BYOK solver provider. |
 | `UC_AI_API_KEY` | unset | BYOK solver key (or `<PROVIDER>_API_KEY`). |
 | `UC_AI_MODEL` | unset | BYOK solver model. |
@@ -312,6 +340,13 @@ passes configuration through the `env` block of its `mcp_servers` row.
   `mcp_uc_interact_human` actions work in the main document and same-origin
   iframes. For a cross-origin iframe, use the reported frame and click by
   `target_x` / `target_y`.
+- **Slider challenges are verified from the widget, not a token.** Slider
+  families write no hidden token field, so `mcp_uc_resolve_challenge` reads the
+  widget leaving the page plus the extension's published state and verify code;
+  `T001` clears, `F015` means the piece was rejected, and `F001` is a risk block
+  that needs a long pause and a fresh instance. A risk block is decided by the
+  site's fingerprinting, so the same headful, desktop-UA, post-captcha-stealth
+  profile that clears a clean run is what clears it.
 - **Provider solving needs a key.** The `provider` path is inert without
   `UC_CAPTCHA_API_KEY` or the `api_key` argument to `mcp_uc_resolve_challenge`.
   Provider names are validated (`capsolver`, `2captcha`, `anticaptcha`,
@@ -411,9 +446,9 @@ The values must be the **qualified** names. ARTEX matches these lists with
 ## Development
 
 ```bash
-cargo test -p uc-mcp                                 # 94 unit tests
+cargo test -p uc-mcp                                 # 95 unit tests
 python -m unittest discover -s services/egress-mesh -p 'test_*.py'  # 4 egress bridge tests
-node scripts/mcp-smoke.js target/debug/uc-mcp        # 102 MCP conformance checks
+node scripts/mcp-smoke.js target/debug/uc-mcp        # 104 MCP conformance checks
 node scripts/mcp-http-e2e.js target/debug/uc-mcp     # 12 HTTP transport and CLI checks
 node scripts/mcp-browser-e2e.js target/debug/uc-mcp  # 46 real-browser checks
 node scripts/mcp-solver-e2e.js target/debug/uc-mcp   # 29 solver-extension checks

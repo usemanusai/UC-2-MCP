@@ -92,6 +92,22 @@ fn default_launch_attempts() -> usize {
     3
 }
 
+/// Branded desktop User-Agent for the running platform.
+///
+/// Used when a headless launch has no caller-supplied UA: Chrome's headless
+/// build puts HeadlessChrome/<major> there and reports an 800x600 screen, and
+/// risk engines treat that pair as automation.
+pub fn desktop_user_agent(chrome_major: &str) -> String {
+    let version = format!("{chrome_major}.0.0.0");
+    #[cfg(target_os = "windows")]
+    let platform = "Windows NT 10.0; Win64; x64";
+    #[cfg(target_os = "macos")]
+    let platform = "Macintosh; Intel Mac OS X 10_15_7";
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let platform = "X11; Linux x86_64";
+    format!("Mozilla/5.0 ({platform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{version} Safari/537.36")
+}
+
 /// Arguments for `mcp_uc_browser_stealth`.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct BrowserStealthArgs {
@@ -122,6 +138,17 @@ pub struct BrowserStealthArgs {
     /// Read the patched values back after applying them.
     #[serde(default = "default_true")]
     pub probe: bool,
+    /// Apply the anti-fingerprinting patches at all. Turn this off to register
+    /// a no-op: the canvas and WebGL perturbations (getImageData/toDataURL
+    /// noise) are themselves a signal to Aliyun's risk engine, so a solver must
+    /// run this tool after the captcha rather than before it.
+    #[serde(default = "default_true")]
+    pub apply_patches: bool,
+    /// Host suffixes (e.g. `ipfoxy.com`) that never receive the patches, even
+    /// when `apply_patches` is true. Matching is on the URL host or any parent
+    /// domain, so `app.ipfoxy.com` matches `ipfoxy.com`.
+    #[serde(default)]
+    pub exclude_hosts: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -274,10 +301,38 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
         // The ARTEX recording proxy terminates TLS with its own CA.
         extra_arguments.push("--ignore-certificate-errors-spki-list=".to_string());
     }
-    if let Some(user_agent) = &args.custom_user_agent {
-        if !user_agent.trim().is_empty() {
-            extra_arguments.push(format!("--user-agent={user_agent}"));
+    // Chrome's headless build advertises itself as HeadlessChrome/<major> and
+    // reports an 800x600 screen. A risk engine reads both (Aliyun Captcha 2.0
+    // answers VerifyCode F001 on exactly that pair), so a headless launch with
+    // no caller UA gets the branded desktop UA and a desktop window size.
+    let chrome_version = uc_env::chrome_major_version(&chrome_binary);
+    let mut headless_user_agent_patched = false;
+    let mut user_agent: Option<String> = args
+        .custom_user_agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    if let Some(current) = &user_agent {
+        if current.contains("HeadlessChrome") {
+            let patched = current.replace("HeadlessChrome", "Chrome");
+            if args.headless_mode {
+                headless_user_agent_patched = true;
+            }
+            user_agent = Some(patched);
         }
+    } else if args.headless_mode {
+        if let Some(major) = &chrome_version {
+            user_agent = Some(desktop_user_agent(major));
+            headless_user_agent_patched = true;
+        }
+    }
+    if let Some(agent) = &user_agent {
+        extra_arguments.push(format!("--user-agent={agent}"));
+    }
+    if args.headless_mode {
+        extra_arguments.push("--window-size=1920,1080".to_string());
+        extra_arguments.push("--window-position=0,0".to_string());
     }
     let extension_dirs: Vec<PathBuf> = args
         .extension_dirs
@@ -393,6 +448,31 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
         }))
     };
 
+    // Extensions and their onboarding pages open tabs after the launcher's own
+    // prune, and the MCP session keeps driving the page it attached to while
+    // those steal the foreground. A hidden tab never paints a frame, so every
+    // human-shaped action (which awaits one) stalls for minutes. Close the
+    // strays, then bring the driven page to the front.
+    let primary_target = cdp.target_id().map(str::to_string);
+    let page_count = |targets: Vec<uc_browser::TargetInfo>| -> usize {
+        targets
+            .into_iter()
+            .filter(|target| target.target_type == "page")
+            .count()
+    };
+    let tabs_before = browser.targets().await.map(page_count).unwrap_or(0);
+    if tabs_before > 1 {
+        if let Err(error) = browser.prune_tabs(primary_target.as_deref(), None).await {
+            tracing::warn!("[uc-mcp] could not prune auxiliary tabs: {error}");
+        }
+    }
+    let tabs_after = browser
+        .targets()
+        .await
+        .map(page_count)
+        .unwrap_or(tabs_before);
+    let foreground = cdp.bring_to_front().await.unwrap_or(false);
+
     let hour = chrono::Utc::now()
         .format("%H")
         .to_string()
@@ -420,8 +500,6 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
     };
     state.sessions.insert(session).await?;
 
-    let chrome_version = uc_env::chrome_major_version(&chrome_binary);
-
     Ok(json!({
         "session_id": session_id,
         "target_url": args.target_url,
@@ -434,6 +512,12 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
         "chrome_binary": chrome_binary.display().to_string(),
         "chrome_major_version": chrome_version,
         "headless": args.headless_mode,
+        "user_agent": user_agent,
+        "headless_user_agent_patched": headless_user_agent_patched,
+        "tabs_before_prune": tabs_before,
+        "tabs_after_prune": tabs_after,
+        "primary_tab": primary_target,
+        "foreground": foreground,
         "display": display.as_ref().map(|resolved| resolved.value().to_string()),
         "egress_proxy": egress_proxy.as_deref().map(crate::redact::redact_url),
         "proxy_source": proxy_source,
@@ -469,6 +553,13 @@ pub async fn stealth(state: &ServerState, args: BrowserStealthArgs) -> ToolResul
         config.webgl_renderer = webgl_renderer.clone();
     }
     config.fix_hairline = args.fix_hairline;
+    config.apply_patches = args.apply_patches;
+    config.exclude_hosts = args
+        .exclude_hosts
+        .iter()
+        .map(|host| host.trim().to_ascii_lowercase())
+        .filter(|host| !host.is_empty())
+        .collect();
 
     let mode = args.install_mode.trim().to_ascii_lowercase();
     let apply_now = matches!(mode.as_str(), "document" | "both");
@@ -511,6 +602,8 @@ pub async fn stealth(state: &ServerState, args: BrowserStealthArgs) -> ToolResul
             "webgl_vendor": config.webgl_vendor,
             "webgl_renderer": config.webgl_renderer,
             "fix_hairline": config.fix_hairline,
+            "apply_patches": config.apply_patches,
+            "exclude_hosts": config.exclude_hosts,
         },
         "probe": probe,
     }))
