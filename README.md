@@ -84,9 +84,9 @@ The text CAPTCHA never leaves the machine: the local OCR tier captures the image
 
 | Inpainting slider, solved in the page | Slider verified |
 | :---: | :---: |
-| ![Inpainting slider located and dragged by the local inpainting-slider solver](docs/assets/inpainting-slider.gif) | ![The slider widget showing Verified](docs/assets/inpainting-slider-verified.png) |
+| ![Inpainting slider located and dragged by the local inpainting-slider solver, with the lab page's live status panel](docs/assets/inpainting-slider.gif) | ![The slider widget showing Verified beside the solved status panel](docs/assets/inpainting-slider-verified.png) |
 
-`mcp_uc_resolve_challenge` with `captcha_kind: "slider"` activates the unpacked `inpainting-slider` extension on the lab's `/slider` target, an Aliyun Captcha 2.0 inpainting slider rebuilt for the lab: the extension reads the background and piece images, locates the inpainted gap (target 126.67 px, `ghost+continuity(127,126)`) and publishes the target and handle geometry on `#uc-inpainting-slider-status`; the tool drags the handle through CDP `Input.dispatchMouseEvent` so Chrome marks every move trusted, the verify answers `T001`, the widget shows Verified, and the page moves on to `/slider/ok`.
+`mcp_uc_resolve_challenge` with `captcha_kind: "slider"` activates the unpacked `inpainting-slider` extension on the lab's `/slider` target, an Aliyun Captcha 2.0 inpainting slider rebuilt for the lab: the extension reads the background and piece images, locates the inpainted gap (target 60.43 px, `ghost+continuity(61,59)`) and publishes its state on `#uc-inpainting-slider-status`, which the lab page's status panel mirrors live (idle, waiting, detecting, target, dragging, verifying, solved) while the tool works; the tool drags the handle through CDP `Input.dispatchMouseEvent` so Chrome marks every move trusted, the verify answers `T001`, the widget shows Verified, and the page moves on to `/slider/ok`. Opened in a browser without the extension, the same panel reports that no solver is attached.
 
 The lab, with the target pages these clips run against:
 
