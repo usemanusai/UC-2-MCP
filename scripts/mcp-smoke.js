@@ -237,8 +237,8 @@ function check(name, condition, detail) {
   check("list_solvers succeeds", solvers.result && !solvers.result.isError);
   const solverPayload = JSON.parse(textOf(solvers.result));
   check(
-    "the solver catalogue has seven entries",
-    solverPayload.catalogue_size === 7,
+    "the solver catalogue has eight entries",
+    solverPayload.catalogue_size === 8,
     String(solverPayload.catalogue_size)
   );
   check(
@@ -256,6 +256,7 @@ function check(name, condition, detail) {
   const slugs = solverPayload.solvers.map((solver) => solver.slug);
   for (const slug of [
     "raptor-turnstile",
+    "inpainting-slider",
     "captcha-helper",
     "captchax",
     "blazcaptcha",
@@ -284,6 +285,11 @@ function check(name, condition, detail) {
   check(
     "the REA extractor is local and unscoped",
     solverPayload.solvers.find((solver) => solver.slug === "rea-extractor").host_patterns
+      .length === 0
+  );
+  check(
+    "the inpainting slider solver is local and unscoped",
+    solverPayload.solvers.find((solver) => solver.slug === "inpainting-slider").host_patterns
       .length === 0
   );
   check(

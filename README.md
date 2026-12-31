@@ -446,9 +446,9 @@ The values must be the **qualified** names. ARTEX matches these lists with
 ## Development
 
 ```bash
-cargo test -p uc-mcp                                 # 94 unit tests
+cargo test -p uc-mcp                                 # 95 unit tests
 python -m unittest discover -s services/egress-mesh -p 'test_*.py'  # 4 egress bridge tests
-node scripts/mcp-smoke.js target/debug/uc-mcp        # 102 MCP conformance checks
+node scripts/mcp-smoke.js target/debug/uc-mcp        # 104 MCP conformance checks
 node scripts/mcp-http-e2e.js target/debug/uc-mcp     # 12 HTTP transport and CLI checks
 node scripts/mcp-browser-e2e.js target/debug/uc-mcp  # 46 real-browser checks
 node scripts/mcp-solver-e2e.js target/debug/uc-mcp   # 29 solver-extension checks
