@@ -84,9 +84,9 @@ The text CAPTCHA never leaves the machine: the local OCR tier captures the image
 
 | Inpainting slider, solved in the page | Slider verified |
 | :---: | :---: |
-| ![Inpainting slider located and dragged by the local inpainting-slider solver](docs/assets/inpainting-slider.gif) | ![The slider widget showing Verified](docs/assets/inpainting-slider-verified.png) |
+| ![The lab slider page solving itself: the backend solver locates the gap and the page drags the handle](docs/assets/inpainting-slider.gif) | ![The slider widget showing Verified beside the solved status panel](docs/assets/inpainting-slider-verified.png) |
 
-`mcp_uc_resolve_challenge` with `captcha_kind: "slider"` activates the unpacked `inpainting-slider` extension on the lab's `/slider` target, an Aliyun Captcha 2.0 inpainting slider rebuilt for the lab: the extension reads the background and piece images, locates the inpainted gap (target 126.67 px, `ghost+continuity(127,126)`) and publishes the target and handle geometry on `#uc-inpainting-slider-status`; the tool drags the handle through CDP `Input.dispatchMouseEvent` so Chrome marks every move trusted, the verify answers `T001`, the widget shows Verified, and the page moves on to `/slider/ok`.
+`mcp_uc_resolve_challenge` with `captcha_kind: "slider"` activates the unpacked `inpainting-slider` extension on the lab's `/slider` target, an Aliyun Captcha 2.0 inpainting slider rebuilt for the lab, and drags the handle through CDP `Input.dispatchMouseEvent` so Chrome marks every move trusted. The lab page also solves itself for visitors: press Start and the worker runs the same gap detector on the instance images (`POST /slider/solve`), the page drags the handle, the verify answers `T001`, the widget shows Verified, and the page moves on to `/slider/ok` — the clip above is that run (target 29.32 px, `ghost+continuity(29,30)`), with the status panel at the bottom left mirroring the solver state (idle, waiting, detecting, target, dragging, verifying, solved). When the extension is attached, the panel mirrors the extension's published state on `#uc-inpainting-slider-status` instead and the MCP driver moves the handle.
 
 The lab, with the target pages these clips run against:
 
