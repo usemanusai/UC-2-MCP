@@ -163,9 +163,9 @@ function check(name, condition, detail) {
     JSON.stringify(launchSchema.properties.debug_port)
   );
   check(
-    "launch schema defaults egress_proxy to the ARTEX proxy",
+    "launch schema defaults egress_proxy to the WARP forwarder",
     launchSchema.properties.egress_proxy &&
-      launchSchema.properties.egress_proxy.default === "http://artex-egress-proxy:8788",
+      launchSchema.properties.egress_proxy.default === "socks5://172.17.0.1:40001",
     JSON.stringify(launchSchema.properties.egress_proxy)
   );
   check(
