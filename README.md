@@ -97,7 +97,7 @@ The lab, with the target pages these clips run against:
 | Capability | How |
 | :--- | :--- |
 | **Real Chrome, not a headless shell** | Launches branded Chrome with stealth flags and an isolated profile, headless or headful under `Xvfb`. |
-| **Fingerprint patches** | Rewrites `navigator`, WebGL, canvas and audio surfaces before the page's own scripts run. |
+| **Isolated device fingerprints** | Every profile gets its own persistent device identity (User-Agent, platform, locale/timezone, screen/viewport, device scale, hardware concurrency/memory, WebGL vendor/renderer, deterministic canvas/audio noise seeds) stored in `uc-device-fingerprint.json`. Fresh profiles get a fresh identity; the same profile keeps its identity. Native CDP overrides apply at launch and the stealth payload registers for every new document. |
 | **Human-shaped input** | Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling, drawn from a 200-personality catalogue. |
 | **Element resolution that survives redesigns** | Explicit selector, then a 9,936-selector heuristic corpus, then DOM tree search, then the REA extension's live selector map. |
 | **Challenge handling with a paper trail** | In-browser solving, a local CPU OCR tier for text CAPTCHAs, six Chrome Web Store resolvers (the REA capture suite is for locator capture, not CAPTCHA solving), a Claude proxy bridge health probe, then provider APIs - each path reports its own outcome. |
@@ -108,8 +108,8 @@ The lab, with the target pages these clips run against:
 
 | Tool | What it does |
 | :--- | :--- |
-| `mcp_uc_browser_launch` | Starts Chrome with stealth flags, an isolated profile, and the egress proxy; attaches a CDP page session. A headless launch without a caller UA gets the branded desktop User-Agent and a 1920x1080 window, tabs opened by extensions are pruned, and the driven tab is brought to the front (`user_agent`, `headless_user_agent_patched`, `tabs_before_prune`, `tabs_after_prune`, `primary_tab`, `foreground`). |
-| `mcp_uc_browser_stealth` | Applies the navigator/WebGL/canvas/audio patches to the current document and every later one. `apply_patches: false` registers a no-op and `exclude_hosts` keeps the patches off named hosts: the canvas and WebGL perturbation is itself a risk signal, so a solver runs this after the captcha rather than before it. |
+| `mcp_uc_browser_launch` | Starts Chrome with an isolated profile, a per-profile device fingerprint, the egress proxy, and a CDP page session. Native CDP overrides (User-Agent, timezone, locale, screen/viewport, hardware) are applied before the first navigation. `fingerprint_patches`, `fingerprint_webgl`, `fingerprint_canvas`, and `fingerprint_audio` override the stealth payload; `proxy_bypass` adds Chrome `--proxy-bypass-list` host patterns. A headless launch never advertises HeadlessChrome or an 800x600 screen; tabs opened by extensions are pruned and the driven tab is brought to the front (`user_agent`, `headless_user_agent_patched`, `tabs_before_prune`, `tabs_after_prune`, `primary_tab`, `foreground`, `fingerprint`, `fingerprint_applied`). |
+| `mcp_uc_browser_stealth` | Applies the session fingerprint stealth payload (navigator/WebGL/canvas/audio) to the current document and every later one. `apply_patches: false` registers a no-op, `exclude_hosts` keeps the patches off named hosts, and `patch_webgl`/`patch_canvas`/`patch_audio` override individual patches for this call. The canvas and WebGL perturbation is itself a risk signal, so a solver can launch with `UC_FINGERPRINT_PATCHES=0` and apply this after the captcha rather than before it. |
 | `mcp_uc_locate_element` | Four-tier resolution: explicit selector, 9,936-selector corpus, DOM tree search, REA live selector map; `frame_path` (numeric iframe indexes) restricts resolution to one iframe path. |
 | `mcp_uc_extract_accessibility_tree` | Returns the page's accessibility node graph, with `max_depth` derived from parent links. |
 | `mcp_uc_interact_human` | Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling; selector actions resolve in the main document and same-origin iframes. |
@@ -179,16 +179,22 @@ detects the slider popup, reads the background and piece images, locates the
 inpainted gap with eleven cues fused into the continuity score and the ghost
 fill curve plus a parabolic sub-pixel refinement, drives the handle with piece-position feedback
 and a slope-tracked bracket refinement, reads the verify response through a
-main-world fetch/XHR hook, and refreshes an ambiguous or rejected instance. It
-has no store listing: the image ships it at
+main-world fetch/XHR hook, and refreshes an ambiguous or rejected instance. Its
+decision rule prefers a strong ghost or combined seam+hole peak, averages
+continuity and smoothness when they agree, and otherwise uses piece mask fill
+and cue margins to choose between continuity and a smoothness/anomaly
+consensus; agreeing boundary, seam, and gradient cues are averaged into a
+sparse-fill continuity pick or a solo ghost peak. It has no store listing: the image ships it at
 `/opt/uc-extensions/inpainting_slider` and the built-in record points there.
 On activation the tool writes `ucTargetHost`, `ucAutoSolve: true` and
 `ucDragMode: "external"` into its `chrome.storage.local`; the extension then
 publishes the target and handle geometry on `#uc-inpainting-slider-status` and
-`mcp_uc_resolve_challenge` drags the piece through `Input.dispatchMouseEvent`
-so Chrome marks every move trusted. Without an MCP driver the extension drags
-in the page with synthetic pointer events (`ucDragMode: "synthetic"`), and it
-falls back to that when no driver picks the target up. The tool reports the
+`mcp_uc_resolve_challenge` drags the piece through XTest (`xdotool`) when
+available or `Input.dispatchMouseEvent` otherwise, refining with piece-position
+feedback to within 0.3 px of the target before release. Without an MCP driver
+the extension drags in the page with synthetic pointer events
+(`ucDragMode: "synthetic"`), and it falls back to that when no driver picks the
+target up. The tool reports the
 run under `slider`: `state`, `verify_code`, `navigation`, `polls`, `published`,
 `error`, one `drags` entry per trusted drag (`attempt`, `target`, `dx`,
 `final_piece`, `residual_px`, `steps`, `elapsed_ms`, `aborted`, `piece_track`)
@@ -280,7 +286,7 @@ passes configuration through the `env` block of its `mcp_servers` row.
 | :--- | :--- | :--- |
 | `UC_SETTINGS_PATH` | unset | UC-2 settings document, either plain JSON or the GUI's encrypted envelope. Applies the OpenRouter key (`OPENROUTER_API_KEY`) and Claude proxy URL/model (`ANTHROPIC_BASE_URL`, `CLAUDE_PROXY_MODEL`) when the matching environment variables are unset, and loads the proxy list when proxies are enabled in the settings. `--settings` overrides the path. |
 | `UC_DATA_DIR` | platform data dir | Base directory for the telemetry database and profiles. |
-| `ARTEX_EGRESS_PROXY_URL` | unset | Explicit egress proxy. When unset, `HTTPS_PROXY`/`HTTP_PROXY` are used, then `http://artex-egress-proxy:8788`. |
+| `ARTEX_EGRESS_PROXY_URL` | unset | Explicit egress proxy. When unset, `HTTPS_PROXY`/`HTTP_PROXY` are used, then `socks5://172.17.0.1:40001` (the host WARP SOCKS forwarder). |
 | `HTTPS_PROXY`, `HTTP_PROXY` | unset | Task-scoped proxy exported by ARTEX; `HTTPS_PROXY` wins over `HTTP_PROXY`. |
 | `UC_MCP_TELEMETRY_DB` | `<data dir>/uc-mcp-telemetry.sqlite` | Tool-call ledger. |
 | `UC_MCP_PROFILE_ROOT` | `<data dir>/uc-mcp-profiles` | Isolated Chrome profiles. |
@@ -317,6 +323,11 @@ passes configuration through the `env` block of its `mcp_servers` row.
 | `UC_AI_MODELS_PATH` | `<install root>/engine/registry/ai_models.json` | BYOK model catalogue override. |
 | `UC_OPENAI_API_KEY`, `UC_ANTHROPIC_API_KEY`, `UC_GEMINI_API_KEY`, ... | unset | Provider-specific BYOK keys; each provider also accepts its conventional unprefixed key. |
 | `UC_CAPTCHA_STATS_PATH` | platform data dir | CAPTCHA solver statistics document. |
+| `UC_FINGERPRINT_OS` | host OS | Device-profile OS family (`windows`, `macos`, or `linux`) used for generated User-Agent, platform, and WebGL. |
+| `UC_FINGERPRINT_PATCHES` | `1` | Master switch for the per-profile stealth payload; `0` keeps native CDP overrides and skips JS patches. |
+| `UC_FINGERPRINT_WEBGL` | `1` | WebGL vendor/renderer patch; `0` leaves WebGL untouched. |
+| `UC_FINGERPRINT_CANVAS` | `1` | Canvas `getImageData`/`toDataURL` noise; `0` disables. |
+| `UC_FINGERPRINT_AUDIO` | `1` | Audio analyser noise; `0` disables. |
 | `UC_AUTOMATION_PROFILE` | `<install root>/temp_sessions/_uc_isolation` | Isolated automation profile root used by uc-browser launch helpers. |
 | `UC_ROOT` | executable directory | UC installation root for portable layouts. |
 | `OPENROUTER_API_KEY` | unset | OpenRouter key for the Claude proxy bridge; also read from `UC_SETTINGS_PATH`. |
@@ -346,6 +357,7 @@ passes configuration through the `env` block of its `mcp_servers` row.
   `mcp_uc_interact_human` actions work in the main document and same-origin
   iframes. For a cross-origin iframe, use the reported frame and click by
   `target_x` / `target_y`.
+- **Slider drags need real X11 input for Aliyun.** When `DISPLAY` is set and `xdotool` is on `PATH`, `mcp_uc_resolve_challenge` drives the slider with XTest (`xdotool mousemove`/`mousedown`/`mouseup`) mapped from the Chrome window geometry; otherwise it falls back to CDP mouse events. Aliyun rejects synthetic in-page drags (`F024`) and CDP-driven drags (`F001`/`F015`) more often than XTest, so keep `xdotool` installed in the browser container for headful runs. Deployments can pass `proxy_bypass` for hosts that must use direct egress while the rest of the browser traffic stays on the proxy.
 - **Slider challenges are verified from the widget, not a token.** Slider
   families write no hidden token field, so `mcp_uc_resolve_challenge` reads the
   widget leaving the page plus the extension's published state and verify code;

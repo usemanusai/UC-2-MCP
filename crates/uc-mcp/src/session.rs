@@ -15,7 +15,7 @@ use rand::rngs::StdRng;
 use serde::Serialize;
 use tokio::sync::{Mutex, RwLock};
 
-use uc_browser::{Browser, CdpSession};
+use uc_browser::{Browser, CdpSession, DeviceFingerprint};
 use uc_personas::Persona;
 
 use crate::error::{ToolResult, UcMcpError};
@@ -30,6 +30,12 @@ pub struct BrowserSession {
     pub cdp: CdpSession,
     /// Behavioural persona driving cursor and keystroke timing.
     pub persona: Persona,
+    /// Isolated device fingerprint for this profile.
+    pub fingerprint: DeviceFingerprint,
+    /// Effective stealth payload configuration for this session.
+    pub fingerprint_config: uc_browser::stealth::StealthConfig,
+    /// Whether the device fingerprint payload was installed for new documents.
+    pub fingerprint_applied: bool,
     /// Deterministic RNG seeded per session so runs are reproducible.
     pub rng: StdRng,
     /// URL the session was launched against.
@@ -73,6 +79,7 @@ impl BrowserSession {
             egress_proxy: self.egress_proxy.as_deref().map(crate::redact::redact_url),
             stealth_installed: self.stealth_installed,
             persona: self.persona.temperament.clone(),
+            fingerprint: self.fingerprint.clone(),
             launched_at: self.launched_at.to_rfc3339(),
             calls: self.calls,
         }
@@ -100,6 +107,8 @@ pub struct SessionSummary {
     pub stealth_installed: bool,
     /// Persona temperament label.
     pub persona: String,
+    /// Isolated device fingerprint for this profile.
+    pub fingerprint: DeviceFingerprint,
     /// RFC 3339 launch timestamp.
     pub launched_at: String,
     /// Tool calls served.

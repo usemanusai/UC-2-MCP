@@ -181,11 +181,15 @@ the environment resolution below:
 
 1. `ARTEX_EGRESS_PROXY_URL`, when set explicitly
 2. `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY`, `http_proxy`
-3. `http://artex-egress-proxy:8788`, the compose service name
+3. `socks5://172.17.0.1:40001`, the host WARP SOCKS forwarder
 
 Inside a task container the second step wins, so every launch binds the task's
 own proxy without per-task configuration. Evidence then lands in that task's
 recording proxy and binds to its exploration graph.
+
+`mcp_uc_browser_launch` also accepts `proxy_bypass` (host patterns joined into Chrome's `--proxy-bypass-list`), so selected hosts can use direct egress while page/login traffic stays on the proxy. A deployment whose egress blocks captcha verification hosts can pass those hosts in `proxy_bypass`.
+
+Every browser profile also stores its own device fingerprint in `uc-device-fingerprint.json`: native CDP overrides (User-Agent, timezone, locale, screen/viewport, hardware concurrency/memory) are applied before navigation, and the stealth payload (WebGL, canvas, audio noise) is registered for new documents. Fresh profiles are unique; reusing a profile keeps its identity.
 
 The optional `services/egress-mesh/mesh_bridge.py` helper pulls a scraped proxy
 pool, filters hosting ASNs, probes real page loads and Cloudflare clearance
@@ -219,7 +223,11 @@ record that needs no download. The image copies
 `/opt/uc-extensions/inpainting_slider` at build time and the built-in record
 points there; `UC_INPAINTING_SLIDER_EXTENSION_DIR` (the
 `UC_<SLUG>_EXTENSION_DIR` rule with hyphens as underscores) overrides it on a
-checkout.
+checkout. External slider drags use XTest through `xdotool` when the server
+has a live X display and fall back to CDP mouse events otherwise. The server
+binary and the extension directory must be updated together: `uc-browser::slider`
+and the extension's decision logic are both required for current target accuracy
+and sub-pixel drag convergence.
 
 That download is ordinary HTTPS egress, so the task's scope must allow the hosts
 it touches:
