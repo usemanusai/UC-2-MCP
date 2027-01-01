@@ -80,7 +80,8 @@ egress.
 
 For Aliyun slider challenges, `mcp_uc_resolve_challenge` drives the piece with
 real X11 input through `xdotool` XTest when `DISPLAY` is set and `xdotool` is
-available, falling back to CDP mouse events. The viewport-to-screen mapping is
+available (the container image installs it alongside `Xvfb`), falling back to
+CDP mouse events. The viewport-to-screen mapping is
 calibrated from Chrome window geometry and a cached Chrome UI offset (143 px by
 default), with a pointer probe that refines the offset when the page is
 reachable; if the probe is blocked by an overlay or an unfocused window, the
@@ -90,6 +91,6 @@ the CDP and XTest paths then refine against the exact target piece offset with
 measured-slope feedback up to 24 iterations, using the configured tolerance,
 and restore the best measured sample before releasing; earlier versions
 stopped at a two-pixel residual and carried a target bias piece that could
-leave a drag 2 to 4 px short of the target. Stale
-X sockets and locks from a previous Xvfb are cleaned when a display number is
-reclaimed, so container restarts do not exhaust the 99-114 display range.
+leave a drag 2 to 4 px short of the target. Stale X sockets and locks from a
+previous Xvfb are cleaned when a display number is reclaimed, so container
+restarts do not exhaust the 99-114 display range.

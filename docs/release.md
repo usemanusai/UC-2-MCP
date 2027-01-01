@@ -74,7 +74,9 @@ build with the OCR tier. It does not exercise:
 
 - a real ARTEX task container (the bridge, the egress proxy, the read-only
   rootfs),
-- the solver extensions against a live CAPTCHA on a target site,
+- the solver extensions against a live CAPTCHA on a target site, including a live
+  inpainting slider challenge or XTest pointer input (which needs a headful
+  browser with `xdotool` and a live slider widget),
 - the hosted `rea-extractor` archive, which `mcp_uc_seed_session` downloads from
   the solver registry and verifies against its pinned SHA-256 (a `local` record
   still resolves from `UC_REA_EXTENSION_DIR`, default

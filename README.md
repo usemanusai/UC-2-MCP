@@ -22,7 +22,7 @@ Real Chrome, human-shaped input, patched fingerprints, and a challenge resolver 
 [ARTEX-RAVERSE](https://github.com/usemanusai/ARTEX-RAVERSE) is the loud one: the planner, the two graphs, the findings, the receipts. It is very good at deciding *what* to test, and it has no hands of its own. **uc-2-mcp is the hands.** It is a stdio or Streamable HTTP MCP server that gives an ARTEX worker - or any MCP client - a real branded Chrome, a human's cursor and keyboard, a fingerprint that survives the first script on the page, and a challenge resolver that tells the truth about what happened.
 
 - **Real Chrome, not a headless shell.** Launches branded Chrome with stealth flags and an isolated profile, headless or headful under `Xvfb`.
-- **Fingerprint patches.** Rewrites `navigator`, WebGL, canvas and audio surfaces before the page's own scripts run.
+- **Isolated device fingerprints.** Every profile gets its own persistent device identity (User-Agent, platform, locale/timezone, screen/viewport, device scale, hardware concurrency/memory, WebGL vendor/renderer, deterministic canvas/audio noise seeds) stored in `uc-device-fingerprint.json`; fresh profiles get a fresh identity and a reused profile keeps its identity.
 - **Human-shaped input.** Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling, drawn from a 200-personality catalogue.
 - **Element resolution that survives redesigns.** Explicit selector, then a 9,936-selector heuristic corpus, then DOM tree search, then the REA extension's live selector map.
 - **Challenges with a paper trail.** In-browser solving, a local CPU OCR tier for text CAPTCHAs, six Chrome Web Store resolvers (the REA capture suite is loaded for locator capture, not CAPTCHA solving), a Claude proxy bridge health probe, then provider APIs - each path reports its own outcome, and the outcome is read back from the page rather than taken from the solver's word.
@@ -86,7 +86,7 @@ The text CAPTCHA never leaves the machine: the local OCR tier captures the image
 | :---: | :---: |
 | ![The lab slider page solving itself: the backend solver locates the gap and the page drags the handle](docs/assets/inpainting-slider.gif) | ![The slider widget showing Verified beside the solved status panel](docs/assets/inpainting-slider-verified.png) |
 
-`mcp_uc_resolve_challenge` with `captcha_kind: "slider"` activates the unpacked `inpainting-slider` extension on the lab's `/slider` target, an Aliyun Captcha 2.0 inpainting slider rebuilt for the lab, and drags the handle through CDP `Input.dispatchMouseEvent` so Chrome marks every move trusted. The lab page also solves itself for visitors: press Start and the worker runs the same gap detector on the instance images (`POST /slider/solve`), the page drags the handle, the verify answers `T001`, the widget shows Verified, and the page moves on to `/slider/ok` — the clip above is that run (target 29.32 px, `ghost+continuity(29,30)`), with the status panel at the bottom left mirroring the solver state (idle, waiting, detecting, target, dragging, verifying, solved). When the extension is attached, the panel mirrors the extension's published state on `#uc-inpainting-slider-status` instead and the MCP driver moves the handle.
+`mcp_uc_resolve_challenge` with `captcha_kind: "slider"` activates the unpacked `inpainting-slider` extension on the lab's `/slider` target, an Aliyun Captcha 2.0 inpainting slider rebuilt for the lab, and drags the handle through XTest (`xdotool`) when available, falling back to CDP `Input.dispatchMouseEvent` so Chrome marks every move trusted; the drag refines against the exact target piece offset with measured-slope feedback before release. The lab page also solves itself for visitors: press Start and the worker runs the same gap detector on the instance images (`POST /slider/solve`), the page drags the handle, the verify answers `T001`, the widget shows Verified, and the page moves on to `/slider/ok` — the clip above is that run (target 29.32 px, `ghost+continuity(29,30)`), with the status panel at the bottom left mirroring the solver state (idle, waiting, detecting, target, dragging, verifying, solved). When the extension is attached, the panel mirrors the extension's published state on `#uc-inpainting-slider-status` instead and the MCP driver moves the handle.
 
 The lab, with the target pages these clips run against:
 
@@ -113,7 +113,7 @@ The lab, with the target pages these clips run against:
 | `mcp_uc_locate_element` | Four-tier resolution: explicit selector, 9,936-selector corpus, DOM tree search, REA live selector map; `frame_path` (numeric iframe indexes) restricts resolution to one iframe path. |
 | `mcp_uc_extract_accessibility_tree` | Returns the page's accessibility node graph, with `max_depth` derived from parent links. |
 | `mcp_uc_interact_human` | Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling; selector actions resolve in the main document and same-origin iframes. |
-| `mcp_uc_resolve_challenge` | In-browser solving, the local CPU OCR tier, the solver extensions, the Claude proxy bridge health probe, then provider APIs. For `captcha_kind: "slider"` the `inpainting-slider` extension locates the gap, publishes the target and handle geometry on `#uc-inpainting-slider-status`, and the tool drives the trusted pointer through CDP, reporting the extension's verdict under `slider`. |
+| `mcp_uc_resolve_challenge` | In-browser solving, the local CPU OCR tier, the solver extensions, the Claude proxy bridge health probe, then provider APIs. For `captcha_kind: "slider"` the `inpainting-slider` extension locates the gap, publishes the target and handle geometry on `#uc-inpainting-slider-status`, and the tool drives the trusted pointer through XTest (`xdotool`) when available or CDP `Input.dispatchMouseEvent` otherwise, reporting the extension's verdict under `slider`. |
 | `mcp_uc_configure_proxy` | Loads and rotates proxies (`mode` must be `static` or `rotating`), validates residential ASN quality, reports the egress binding. Rejects credentialed entries; chain through `scripts/residential-egress-proxy.js --allow-no-auth --upstream`. |
 | `mcp_uc_seed_session` | Writes Chrome `Preferences`, downloads and installs solver packages, prepares an isolated profile. |
 | `mcp_uc_list_solvers` | Lists the solver extensions with their capabilities, host scopes, and required credentials. Merges the external registry over the built-in catalogue once per process and reports whether that succeeded. |
@@ -357,7 +357,7 @@ passes configuration through the `env` block of its `mcp_servers` row.
   `mcp_uc_interact_human` actions work in the main document and same-origin
   iframes. For a cross-origin iframe, use the reported frame and click by
   `target_x` / `target_y`.
-- **Slider drags need real X11 input for Aliyun.** When `DISPLAY` is set and `xdotool` is on `PATH`, `mcp_uc_resolve_challenge` drives the slider with XTest (`xdotool mousemove`/`mousedown`/`mouseup`) mapped from the Chrome window geometry; otherwise it falls back to CDP mouse events. Aliyun rejects synthetic in-page drags (`F024`) and CDP-driven drags (`F001`/`F015`) more often than XTest, so keep `xdotool` installed in the browser container for headful runs. Deployments can pass `proxy_bypass` for hosts that must use direct egress while the rest of the browser traffic stays on the proxy.
+- **Slider drags need real X11 input for Aliyun.** When `DISPLAY` is set and `xdotool` is on `PATH`, `mcp_uc_resolve_challenge` drives the slider with XTest (`xdotool mousemove`/`mousedown`/`mouseup`) mapped from the Chrome window geometry; otherwise it falls back to CDP mouse events. Aliyun rejects synthetic in-page drags (`F024`) and CDP-driven drags (`F001`/`F015`) more often than XTest, so the image installs `xdotool` alongside `Xvfb`; if `xdotool` is missing, the driver falls back to CDP mouse events. Deployments can pass `proxy_bypass` for hosts that must use direct egress while the rest of the browser traffic stays on the proxy.
 - **Slider challenges are verified from the widget, not a token.** Slider
   families write no hidden token field, so `mcp_uc_resolve_challenge` reads the
   widget leaving the page plus the extension's published state and verify code;
@@ -433,7 +433,7 @@ the environment resolution below:
 
 1. `ARTEX_EGRESS_PROXY_URL`, when set explicitly
 2. `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY`, `http_proxy`
-3. `http://artex-egress-proxy:8788`, the compose service name
+3. `socks5://172.17.0.1:40001`, the host WARP SOCKS forwarder
 
 Inside a task container the second step wins, so every launch binds that task's
 own proxy and its evidence lands in the right recording proxy.

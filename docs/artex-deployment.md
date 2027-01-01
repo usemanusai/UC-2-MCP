@@ -53,7 +53,8 @@ tag silently changes what every task executes.
 The image ships `Xvfb`. `mcp_uc_browser_launch` defaults to `headless_mode: true`;
 with `headless_mode: false` it starts a virtual display on demand
 (`crates/uc-mcp/src/display.rs`) and points `DISPLAY` at it, so a headful Chrome
-runs inside the read-only task container.
+runs inside the read-only task container. `xdotool` is installed alongside
+`Xvfb` for XTest slider input.
 
 This matters for Cloudflare: a managed challenge clears for a headful browser
 and does not clear for `--headless=new`, which is what the challenge is designed
@@ -224,10 +225,11 @@ record that needs no download. The image copies
 points there; `UC_INPAINTING_SLIDER_EXTENSION_DIR` (the
 `UC_<SLUG>_EXTENSION_DIR` rule with hyphens as underscores) overrides it on a
 checkout. External slider drags use XTest through `xdotool` when the server
-has a live X display and fall back to CDP mouse events otherwise. The server
-binary and the extension directory must be updated together: `uc-browser::slider`
-and the extension's decision logic are both required for current target accuracy
-and sub-pixel drag convergence.
+has a live X display and fall back to CDP mouse events otherwise; the image
+installs `xdotool` alongside `Xvfb` for this path. The server binary and the
+extension directory must be updated together: `uc-browser::slider` and the
+extension's decision logic are both required for current target accuracy and
+sub-pixel drag convergence.
 
 That download is ordinary HTTPS egress, so the task's scope must allow the hosts
 it touches:
