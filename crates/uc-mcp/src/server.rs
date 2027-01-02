@@ -440,4 +440,240 @@ mod tests {
             .await;
         assert!(matches!(outcome, Err(crate::error::UcMcpError::Timeout(_))));
     }
+
+    // Documentation parity: the README and docs tables are the published
+    // catalog, so they must list exactly what this build registers and ships.
+
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::{Path, PathBuf};
+
+    fn repo_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .expect("repository root")
+    }
+
+    fn read_doc(rel: &str) -> String {
+        std::fs::read_to_string(repo_root().join(rel))
+            .unwrap_or_else(|error| panic!("cannot read {rel}: {error}"))
+    }
+
+    /// Lines of the section whose heading is `heading` (e.g. `"## Tools"` or
+    /// `"### Solver extensions"`), up to the next heading of the same or a
+    /// higher level.
+    fn section<'a>(text: &'a str, heading: &str) -> Vec<&'a str> {
+        let level = heading.chars().take_while(|c| *c == '#').count();
+        assert!(level >= 2, "heading `{heading}` needs at least two #");
+        let mut lines = text.lines();
+        let found = lines.by_ref().any(|line| line.trim_end() == heading);
+        assert!(found, "missing `{heading}` section");
+        lines
+            .take_while(|line| {
+                let hashes = line.chars().take_while(|c| *c == '#').count();
+                !(hashes >= 1 && hashes <= level && line.chars().nth(hashes) == Some(' '))
+            })
+            .collect()
+    }
+
+    fn table_rows(lines: &[&str]) -> Vec<Vec<String>> {
+        lines
+            .iter()
+            .filter(|line| line.starts_with("| `"))
+            .map(|line| {
+                line.split('|')
+                    .map(|cell| cell.trim().to_string())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    fn first_column(lines: &[&str]) -> Vec<String> {
+        table_rows(lines)
+            .into_iter()
+            .map(|cells| cells[1].trim_matches('`').to_string())
+            .collect()
+    }
+
+    fn documented_solvers(rel: &str, heading: &str) -> BTreeMap<String, u16> {
+        let text = read_doc(rel);
+        let lines = section(&text, heading);
+        let rows = table_rows(&lines);
+        assert!(
+            !rows.is_empty(),
+            "{rel} has no solver table under `{heading}`"
+        );
+        let mut out = BTreeMap::new();
+        for cells in rows {
+            let slug = cells[1].trim_matches('`').to_string();
+            let priority: u16 = cells[3]
+                .parse()
+                .unwrap_or_else(|_| panic!("{rel}: {slug} has no numeric priority in column 3"));
+            assert!(
+                out.insert(slug.clone(), priority).is_none(),
+                "{rel}: {slug} is listed twice"
+            );
+        }
+        out
+    }
+
+    fn catalogue_solvers() -> BTreeMap<String, u16> {
+        uc_env::solvers::solvers()
+            .iter()
+            .map(|solver| (solver.slug.to_string(), solver.priority))
+            .collect()
+    }
+
+    fn skill_dirs(plugin_root: &Path) -> BTreeSet<String> {
+        std::fs::read_dir(plugin_root.join("skills"))
+            .unwrap_or_else(|error| panic!("cannot list {}/skills: {error}", plugin_root.display()))
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.path().join("SKILL.md").is_file())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn the_registered_tools_are_exactly_tool_names() {
+        let registered: BTreeSet<String> = UcMcpServer::tool_router()
+            .list_all()
+            .into_iter()
+            .map(|tool| tool.name.to_string())
+            .collect();
+        let declared: BTreeSet<String> = crate::TOOL_NAMES
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        assert_eq!(
+            registered, declared,
+            "TOOL_NAMES drifted from the #[tool] handlers"
+        );
+        assert_eq!(
+            registered.len(),
+            crate::TOOL_NAMES.len(),
+            "a tool is registered twice"
+        );
+    }
+
+    #[test]
+    fn readme_tools_table_matches_the_registered_tools() {
+        let registered: BTreeSet<String> = UcMcpServer::tool_router()
+            .list_all()
+            .into_iter()
+            .map(|tool| tool.name.to_string())
+            .collect();
+        let readme = read_doc("README.md");
+        let listed = first_column(&section(&readme, "## Tools"));
+        let documented: BTreeSet<String> = listed.iter().cloned().collect();
+        assert_eq!(
+            documented.len(),
+            listed.len(),
+            "README Tools table lists a tool twice"
+        );
+        assert_eq!(
+            documented,
+            registered,
+            "README Tools table drifted from the registered tools: missing {:?}, extra {:?}",
+            registered.difference(&documented).collect::<Vec<_>>(),
+            documented.difference(&registered).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn solver_tables_match_the_catalogue() {
+        let catalogue = catalogue_solvers();
+        let readme = documented_solvers("README.md", "## Solver extensions");
+        assert_eq!(
+            readme, catalogue,
+            "README Solver extensions table drifted from uc_env::solvers::SOLVERS"
+        );
+        let deployment = documented_solvers("docs/artex-deployment.md", "### Solver extensions");
+        assert_eq!(
+            deployment, catalogue,
+            "docs/artex-deployment.md Solver extensions table drifted from uc_env::solvers::SOLVERS"
+        );
+    }
+
+    #[test]
+    fn readme_skills_table_matches_the_skills_directory() {
+        let canonical = skill_dirs(&repo_root());
+        assert!(!canonical.is_empty(), "skills/ has no SKILL.md folders");
+        let readme = read_doc("README.md");
+        let listed = first_column(&section(&readme, "## Skills"));
+        let documented: BTreeSet<String> = listed.iter().cloned().collect();
+        assert_eq!(
+            documented.len(),
+            listed.len(),
+            "README Skills table lists a skill twice"
+        );
+        assert_eq!(
+            documented,
+            canonical,
+            "README Skills table drifted from skills/: missing {:?}, extra {:?}",
+            canonical.difference(&documented).collect::<Vec<_>>(),
+            documented.difference(&canonical).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn plugin_bundle_matches_the_skills_directory() {
+        let root = repo_root();
+        let canonical = skill_dirs(&root);
+        let bundle_root = root.join("plugins/uc-autonomous-login");
+        let bundled = skill_dirs(&bundle_root);
+        assert_eq!(
+            bundled, canonical,
+            "plugin bundle drifted from skills/: run scripts/sync-autonomous-login-bundle.sh"
+        );
+        for name in &canonical {
+            let canonical_file =
+                std::fs::read(root.join("skills").join(name).join("SKILL.md")).unwrap();
+            let bundled_file =
+                std::fs::read(bundle_root.join("skills").join(name).join("SKILL.md")).unwrap();
+            assert_eq!(
+                canonical_file, bundled_file,
+                "plugin bundle copy of {name} is stale: run scripts/sync-autonomous-login-bundle.sh"
+            );
+        }
+        let plugin_readme = read_doc("plugins/uc-autonomous-login/README.md");
+        let listed = first_column(&section(&plugin_readme, "## Skills"));
+        let documented: BTreeSet<String> = listed.iter().cloned().collect();
+        assert_eq!(
+            documented, canonical,
+            "plugin README Skills table drifted from skills/"
+        );
+    }
+
+    #[test]
+    fn bundle_evals_cover_every_skill() {
+        let evals: Value =
+            serde_json::from_str(&read_doc("evals/evals.json")).expect("evals/evals.json parses");
+        let covered: BTreeSet<String> = evals["evals"]
+            .as_array()
+            .expect("evals array")
+            .iter()
+            .filter_map(|entry| entry["expected_skill"].as_str())
+            .filter(|skill| *skill != "none")
+            .map(|skill| skill.to_string())
+            .collect();
+        let canonical = skill_dirs(&repo_root());
+        assert_eq!(
+            covered,
+            canonical,
+            "evals/evals.json does not cover every skill in skills/: missing {:?}, unknown {:?}",
+            canonical.difference(&covered).collect::<Vec<_>>(),
+            covered.difference(&canonical).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn deployment_doc_names_every_skill() {
+        let doc = read_doc("docs/artex-deployment.md");
+        for skill in skill_dirs(&repo_root()) {
+            assert!(
+                doc.contains(&format!("`{skill}`")),
+                "docs/artex-deployment.md does not name the skill `{skill}`"
+            );
+        }
+    }
 }

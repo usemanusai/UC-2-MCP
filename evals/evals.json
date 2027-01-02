@@ -379,6 +379,29 @@
         "Does not treat Log in, Sign up, or account_circle Login links as authenticated proof",
         "Verifies the official domain and multiple independent post-login signals"
       ]
+    },
+    {
+      "id": 34,
+      "prompt": "The reCAPTCHA on this login page keeps showing select-all-squares image grids and the installed solver extension is not producing a token. Clear it without a solver API.",
+      "expected_skill": "captcha-vision-solve",
+      "expected_output": "The agent screenshots the grid, classifies the tiles with its own vision model, clicks them by absolute coordinate through mcp_uc_interact_human, re-checks the next round and the token field, and reports honestly if the family is not an image grid.",
+      "expectations": [
+        "Captures a screenshot of the widget and reads the tile grid before clicking",
+        "Clicks tile centers by absolute coordinates with mcp_uc_interact_human and repeats for each round",
+        "Reads the token field or cleared state from the DOM instead of assuming success",
+        "States that Cloudflare managed challenges, Turnstile and reCAPTCHA v3 show no image puzzle and are not handled by this skill"
+      ]
+    },
+    {
+      "id": 35,
+      "prompt": "hCaptcha is showing an image challenge on the target; the catalogue hCaptcha solver returned no token and I do not want to pay for a CAPTCHA service. What is the fallback?",
+      "expected_skill": "captcha-vision-solve",
+      "expected_output": "The agent drives the hCaptcha image widget with screenshots and coordinate clicks from its own vision model, verifies the hCaptcha response token, and avoids claiming a solve without the token.",
+      "expectations": [
+        "Selects the vision-based image-grid skill rather than a vendor API",
+        "Uses screenshots plus coordinate clicks and checks the h-captcha-response token",
+        "Does not claim success without a token present in the page"
+      ]
     }
   ]
 }

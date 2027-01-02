@@ -1,6 +1,6 @@
 # UC autonomous login skills bundle
 
-A plugin-ready bundle of fourteen agent-agnostic skills for building, running,
+A plugin-ready bundle of fifteen agent-agnostic skills for building, running,
 repairing, and learning from automated login routes with the UC-2-MCP server.
 Each skill is a closed-loop procedure that uses UC-2-MCP tools as actuators and
 live evidence as feedback, so an AI coding agent can operate without human
@@ -24,11 +24,12 @@ review between steps.
 | `autonomous-rea-full-capture` | Export the full live REA capture inventory, including authenticated routes, HAR, API/OpenAPI, DOM/storage/meta/links/scripts/frames, HTML/innerHTML/outerHTML, visible text, selectors, anti-bot verdicts, screenshots, accessibility, and telemetry. |
 | `autonomous-reinforcement-learning` | Turn real captures into a provenance-tagged corpus and mathematically evaluate/adapt challenge and route policies with replay, canary, and rollback. |
 | `autonomous-captcha-extension-forge` | Build a complete Manifest V3 CAPTCHA solver extension, verify it live, package it, and register it in the solver catalog. |
+| `captcha-vision-solve` | Look at an image-grid CAPTCHA (reCAPTCHA v2/enterprise, hCaptcha, select-all-images widgets) with the agent's own vision model and click the tiles by coordinate when no solver extension produced a token. |
 
 ## Use with any AI coding agent
 
 The canonical skill files live at `skills/<name>/SKILL.md` in the repository
-root. This bundle contains synchronized copies of all fourteen skills under
+root. This bundle contains synchronized copies of all fifteen skills under
 `skills/` so the folder can be installed as one plugin.
 
 - **Repository/agent skills:** copy the folders from `skills/` into
@@ -37,7 +38,7 @@ root. This bundle contains synchronized copies of all fourteen skills under
 - **Capy plugin:** add this repository as a plugin using the folder
   `plugins/uc-autonomous-login` (Settings → MCP & plugins → Add your own →
   GitHub repository, or `tools.plugin.save` on the folder). The manifest
-  `plugin.json` exposes the fourteen skills under the plugin's Skills list.
+  `plugin.json` exposes the fifteen skills under the plugin's Skills list.
 - **ARTEX/other skill runners:** copy the desired `skills/<name>/` folders
   into the runner's skills directory; every skill declares `mcps: uc` under
   `metadata` and names the exact UC-2-MCP tools it uses.
@@ -80,5 +81,6 @@ a skill, refresh this bundle with:
 scripts/sync-autonomous-login-bundle.sh
 ```
 
-The script copies the fourteen `SKILL.md` files into this plugin folder and
-keeps the manifest version unchanged unless edited.
+The script copies every `skills/<name>/SKILL.md` folder into this plugin folder
+and removes bundle copies whose canonical skill no longer exists. It keeps the
+manifest version unchanged unless edited.

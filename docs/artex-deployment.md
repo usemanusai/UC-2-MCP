@@ -218,6 +218,22 @@ pins it in the profile. A `local` record still loads in place from `UC_REA_EXTEN
 `mcp_uc_resolve_challenge` with `resolution: "extension"` activates the matching
 one and waits for a token.
 
+The full built-in catalogue (`uc_env::solvers::SOLVERS`, ten records; the same
+table as the README):
+
+| Slug | Handles (capability) | Priority | Needs |
+| :--- | :--- | :--- | :--- |
+| `raptor-recaptcha` | reCAPTCHA image grid (`recaptcha`, `detection`) | 10 | none |
+| `raptor-turnstile` | Turnstile (`turnstile`, `detection`) | 12 | none |
+| `nonecap-hcaptcha` | hCaptcha image grid, drag and point challenges (`hcaptcha`, `detection`) | 14 | none |
+| `inpainting-slider` | slider (`slider`, `detection`) | 16 | none (local unpacked) |
+| `captcha-helper` | text, numeric, grid, slider (`image-text`, `numeric-text`, `image-grid`, `slider`, `detection`) | 20 | none |
+| `captchax` | text (`image-text`, `detection`) | 24 | none |
+| `blazcaptcha` | text (`image-text`, `detection`) | 28 | none |
+| `auto-captcha-llm` | text, numeric (`numeric-text`, `image-text`) | 32 | BYOK provider, key, model |
+| `rea-extractor` | capture (`capture`, `detection`) | 36 | none (local unpacked) |
+| `universal-captcha-detector` | detection only (`detection`) | 40 | none |
+
 The inpainting slider solver is the exception: `inpainting-slider` is a local
 record that needs no download. The image copies
 `vendor/UC-2/chrome_extensions/inpainting_slider` to
@@ -311,7 +327,7 @@ blocker there is the egress ASN, which is the subject of the section above.
 
 ### Autonomous login skill bundle
 
-`skills/` also ships fourteen agent-agnostic `SKILL.md` workflows for building,
+`skills/` also ships fifteen agent-agnostic `SKILL.md` workflows for building,
 running, repairing, capturing, and learning from full login routes with the
 UC-2-MCP tools: `autonomous-multi-target-route-synthesis`,
 `autonomous-capability-audit`, `autonomous-challenge-forge`,
@@ -319,8 +335,9 @@ UC-2-MCP tools: `autonomous-multi-target-route-synthesis`,
 `autonomous-capture-learning-loop`, `autonomous-objective-navigator`,
 `autonomous-bulk-scheduler`, `autonomous-evidence-delivery`,
 `autonomous-credential-intake`, `autonomous-full-login-route`,
-`autonomous-rea-full-capture`, `autonomous-reinforcement-learning`, and
-`autonomous-captcha-extension-forge`.
+`autonomous-rea-full-capture`, `autonomous-reinforcement-learning`,
+`autonomous-captcha-extension-forge`, and the vision-based image-grid fallback
+`captcha-vision-solve`.
 
 Each skill names the exact `mcp_uc_*` tools it uses, treats one target or a
 batch/list of targets as input, and runs as a closed loop with live evidence
@@ -341,7 +358,7 @@ cp -r skills/autonomous-multi-target-route-synthesis /opt/artex/skills/
 cp -r skills/autonomous-* /opt/artex/skills/
 ```
 
-The same fourteen files are bundled as a plugin-ready folder at
+The same fifteen files are bundled as a plugin-ready folder at
 `plugins/uc-autonomous-login/` (`plugin.json` plus synchronized
 `skills/<name>/SKILL.md` copies). The canonical files are under `skills/`;
 refresh the bundle after edits with
