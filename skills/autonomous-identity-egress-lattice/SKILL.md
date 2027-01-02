@@ -15,6 +15,14 @@ It is fully autonomous: it allocates, verifies, rotates, and cleans up from
 UC-2-MCP state and reports. It never asks a human to pick a profile or proxy
 for each account.
 
+## Full-execution contract
+
+- Execute every phase and sub-phase of this skill; do not finalize with partial work, unfinished checks, or unclassified outcomes.
+- Use real tool calls, real targets, real evidence, and real results. Never use mocks, fake data, dummy values, simulations, demo modes, placeholders, TODO markers, or simplified logic.
+- When implementing code, write complete modular typed production code with full error handling, retries, validation, persistence, and tests. Prefer Rust for backend, CLI, state, and native helpers; research dependencies and browser-extension APIs through Context7 and live web search before implementation; use maintained Rust GUI frameworks for GUI work and custom free ports after checking availability.
+- Update project documentation wherever behavior, configuration, layout, or tests change.
+- Work only on authorized targets; redact secrets; close every session and clean profiles.
+
 ## Non-negotiable rules
 
 - One account attempt = one isolated profile + one fingerprint identity + one

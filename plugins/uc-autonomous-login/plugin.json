@@ -1,5 +1,5 @@
 {
   "name": "uc-autonomous-login",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Autonomous UC-2-MCP login-route skills: multi-target route synthesis, capability audit, challenge forging, self-healing, identity/egress isolation, capture learning, objective navigation, bulk scheduling, evidence delivery, and credential intake."
 }

@@ -247,6 +247,94 @@
       "expectations": [
         "Does not trigger a login-route skill"
       ]
+    },
+    {
+      "id": 24,
+      "prompt": "Build the full login route for these sites from scratch with UC-2-MCP: map everything, audit fingerprints/isolation/residential proxy/captchas/stealth/mouse curves/timings/extensions, then implement, test, deliver, and deploy it end to end.",
+      "expected_skill": "autonomous-full-login-route",
+      "expected_output": "A complete intake-to-deployment route pipeline that executes mapping, analysis, capability audit, implementation, verification, delivery, and deployment without stopping at a partial plan.",
+      "expectations": [
+        "Covers the complete A-Z pipeline",
+        "Names the exact mcp_uc_* tools used",
+        "Does not stop at a partial plan or placeholder implementation"
+      ]
+    },
+    {
+      "id": 25,
+      "prompt": "I need a complete login automation route from scratch, and I have not provided the websites or credentials yet; ask me the intake questions and then run the full route build autonomously.",
+      "expected_skill": "autonomous-full-login-route",
+      "expected_output": "A user-friendly intake menu for targets and credentials followed by the full autonomous route build pipeline.",
+      "expectations": [
+        "Asks a user-friendly menu for missing targets and credential availability",
+        "Proceeds autonomously after intake",
+        "Covers every route phase to completion"
+      ]
+    },
+    {
+      "id": 26,
+      "prompt": "Export the full live REA Chrome Extension capture from this navigation session, including every logged-in page, snapshots, selectors, screenshots, accessibility trees, and telemetry.",
+      "expected_skill": "autonomous-rea-full-capture",
+      "expected_output": "A complete normalized REA capture bundle covering public and authenticated routes with raw and normalized artifacts, hashes, redaction, and completeness report.",
+      "expectations": [
+        "Verifies the REA capture suite is active",
+        "Captures logged-in pages and navigation graph",
+        "Exports raw and normalized evidence with hashes and redaction"
+      ]
+    },
+    {
+      "id": 27,
+      "prompt": "Run the REA extension across the whole authenticated app and export all possible captures for replay and learning; report honestly if any REA-only fields fall back to DOM probing.",
+      "expected_skill": "autonomous-rea-full-capture",
+      "expected_output": "A replayable REA capture bundle with explicit fallback reporting and completeness accounting for every captured state.",
+      "expectations": [
+        "Does not claim REA-only fields when dom-probe fallback occurred",
+        "Captures every reachable state in scope",
+        "Includes replay manifest and completeness report"
+      ]
+    },
+    {
+      "id": 28,
+      "prompt": "Use the captured navigation and challenge data to build an autonomous reinforcement-learning loop that learns from new captchas, evaluates strategies mathematically, and promotes only validated changes with rollback.",
+      "expected_skill": "autonomous-reinforcement-learning",
+      "expected_output": "A governed learning loop using real captured samples, feature extraction, reward/metrics, offline replay, live canary, promotion, and rollback.",
+      "expectations": [
+        "Requires real captured data and rejects fake or unlabeled samples",
+        "Defines reward, confidence, evaluation, and rollback gates",
+        "Uses exact mcp_uc_* tools for live canary"
+      ]
+    },
+    {
+      "id": 29,
+      "prompt": "Turn our REA capture bundle and telemetry into a corpus and use it to adapt solver selection, timing, and stealth policies for new captcha families.",
+      "expected_skill": "autonomous-reinforcement-learning",
+      "expected_output": "A corpus-to-policy learning loop with provenance, feature extraction, mathematical evaluation, canary validation, and versioned rollback.",
+      "expectations": [
+        "Preserves provenance and redaction",
+        "Excludes credential rejections from challenge reward",
+        "Promotes only after replay and live canary"
+      ]
+    },
+    {
+      "id": 30,
+      "prompt": "A new unique captcha family has no solver in the catalog; build a complete Google Chrome extension solver from scratch, test it on the real challenge, package it, and add it to the existing extensions catalog.",
+      "expected_skill": "autonomous-captcha-extension-forge",
+      "expected_output": "A complete Manifest V3 extension solver with full implementation, real replay/live canary verification, packaging hashes, and catalog registration.",
+      "expectations": [
+        "Researches current Chrome MV3 APIs via Context7/web search",
+        "Implements complete extension files with no placeholders",
+        "Verifies catalog registration through mcp_uc_list_solvers"
+      ]
+    },
+    {
+      "id": 31,
+      "prompt": "Create and register a custom Chrome extension that solves the newly spotted challenge and prove it works through UC-2-MCP with no gaps or errors.",
+      "expected_skill": "autonomous-captcha-extension-forge",
+      "expected_output": "An end-to-end extension forge covering architecture, solver logic, verification, packaging, catalog record, and live proof.",
+      "expectations": [
+        "Covers full extension lifecycle from research through catalog verification",
+        "Uses real challenge evidence and real Chrome loading",
+        "Does not finalize until catalog and live checks pass"
+      ]
     }
   ]
 }
