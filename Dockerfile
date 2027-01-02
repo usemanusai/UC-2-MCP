@@ -38,7 +38,7 @@ COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates ./crates
 COPY vendor ./vendor
 # The forge embeds the skills/*/SKILL.md files (the trigger serves them), so
-# the skills tree has to be in the build context.
+# the skills tree has to be in the build context and is not dockerignored.
 COPY skills ./skills
 
 RUN cargo build --release -p uc-mcp \
