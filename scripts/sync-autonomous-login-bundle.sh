@@ -5,32 +5,31 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 src_root="$repo_root/skills"
 bundle_root="$repo_root/plugins/uc-autonomous-login/skills"
 
-skills=(
-  autonomous-multi-target-route-synthesis
-  autonomous-capability-audit
-  autonomous-challenge-forge
-  autonomous-self-healing-route
-  autonomous-identity-egress-lattice
-  autonomous-capture-learning-loop
-  autonomous-objective-navigator
-  autonomous-bulk-scheduler
-  autonomous-evidence-delivery
-  autonomous-credential-intake
-  autonomous-full-login-route
-  autonomous-rea-full-capture
-  autonomous-reinforcement-learning
-  autonomous-captcha-extension-forge
-)
+if [[ ! -d "$src_root" ]]; then
+  echo "missing canonical skills directory: $src_root" >&2
+  exit 1
+fi
 
-for skill in "${skills[@]}"; do
-  src="$src_root/$skill/SKILL.md"
-  dst_dir="$bundle_root/$skill"
+mkdir -p "$bundle_root"
+
+count=0
+for src_dir in "$src_root"/*/; do
+  skill="$(basename "$src_dir")"
+  src="$src_dir/SKILL.md"
   if [[ ! -f "$src" ]]; then
-    echo "missing canonical skill: $src" >&2
-    exit 1
+    continue
   fi
-  mkdir -p "$dst_dir"
-  cp "$src" "$dst_dir/SKILL.md"
+  mkdir -p "$bundle_root/$skill"
+  cp "$src" "$bundle_root/$skill/SKILL.md"
+  count=$((count + 1))
 done
 
-echo "synced ${#skills[@]} skills into $bundle_root"
+for dst_dir in "$bundle_root"/*/; do
+  skill="$(basename "$dst_dir")"
+  if [[ ! -f "$src_root/$skill/SKILL.md" ]]; then
+    rm -rf "$dst_dir"
+    echo "removed stale bundle skill: $skill"
+  fi
+done
+
+echo "synced $count skills into $bundle_root"

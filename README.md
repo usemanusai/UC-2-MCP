@@ -427,16 +427,17 @@ and works with any AI coding agent that can read a skill folder and call the
 | `autonomous-rea-full-capture` | Export the full live REA capture inventory, including authenticated routes, HAR, API/OpenAPI, DOM/storage/meta/links/scripts/frames, HTML/innerHTML/outerHTML, visible text, selectors, anti-bot verdicts, screenshots, accessibility, and telemetry. |
 | `autonomous-reinforcement-learning` | Turn real captures into a provenance-tagged corpus and mathematically evaluate/adapt challenge and route policies with replay, canary, and rollback. |
 | `autonomous-captcha-extension-forge` | Build a complete Manifest V3 CAPTCHA solver extension, verify it live, package it, and register it in the solver catalog. |
+| `captcha-vision-solve` | Look at an image-grid CAPTCHA (reCAPTCHA v2/enterprise, hCaptcha, select-all-images widgets) with the agent's own vision model and click the tiles by coordinate when no solver extension produced a token. |
 
-The fourteen skills are also bundled as a plugin-ready folder at
+All fifteen skills are also bundled as a plugin-ready folder at
 `plugins/uc-autonomous-login/` (`plugin.json`, `README.md`, and synchronized
 `skills/<name>/SKILL.md` copies). Copy individual folders from `skills/` into
 `.agents/skills/` (or another agent skills directory), or add the plugin folder
 through Settings → MCP & plugins. After editing a canonical skill, run
-`scripts/sync-autonomous-login-bundle.sh` to refresh the bundle. Bundle-level
-trigger eval prompts live in `evals/evals.json`. The existing
-`skills/captcha-vision-solve/` skill remains available for image-grid
-fallbacks. Skills are target- and channel-agnostic: evidence capture defaults
+`scripts/sync-autonomous-login-bundle.sh` to refresh the bundle; it copies
+every `skills/<name>/SKILL.md` folder, so the bundle cannot fall behind the
+table above. Bundle-level trigger eval prompts live in `evals/evals.json`.
+Skills are target- and channel-agnostic: evidence capture defaults
 to the complete REA inventory (HAR, API/OpenAPI, DOM/storage/meta/links/
 scripts/frames, HTML/innerHTML/outerHTML, visible text, selectors, anti-bot
 verdicts, accessibility, screenshots, telemetry), and delivery resolves the
@@ -536,7 +537,7 @@ The values must be the **qualified** names. ARTEX matches these lists with
 ## Development
 
 ```bash
-cargo test -p uc-mcp                                 # 118 unit tests
+cargo test -p uc-mcp                                 # 125 unit tests
 python -m unittest discover -s services/egress-mesh -p 'test_*.py'  # 4 egress bridge tests
 node scripts/mcp-smoke.js target/debug/uc-mcp        # 113 MCP conformance checks
 node scripts/mcp-http-e2e.js target/debug/uc-mcp     # 13 HTTP transport and CLI checks
