@@ -484,10 +484,6 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
         .get("script_id")
         .and_then(Value::as_str)
         .is_some();
-    if !args.target_url.trim().is_empty() && args.target_url.trim() != "about:blank" {
-        cdp.navigate(&args.target_url).await?;
-    }
-
     // Branded Chrome 137+ refuses `--load-extension`, so unpacked packages are
     // loaded through the `Extensions` domain once the browser is up.
     let mut loaded_extensions: Vec<Value> = Vec::new();
@@ -535,6 +531,14 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
             "error": report.error,
         }))
     };
+
+    // The first navigation happens after the extensions are loaded and their
+    // settings are written: a content script is injected into a page when the
+    // page loads, so a solver that was configured after the page had already
+    // loaded never saw its settings or its frames.
+    if !args.target_url.trim().is_empty() && args.target_url.trim() != "about:blank" {
+        cdp.navigate(&args.target_url).await?;
+    }
 
     // Extensions and their onboarding pages open tabs after the launcher's own
     // prune, and the MCP session keeps driving the page it attached to while

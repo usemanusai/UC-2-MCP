@@ -68,8 +68,9 @@ inside a real task.
 
 CI runs the unit tests, the egress bridge Python tests, the MCP conformance
 smoke test, the HTTP transport and CLI checks, a headless browser end-to-end
-pass, the solver-extension end-to-end pass (which downloads the Raptor Turnstile
-and Captcha Helper packages from the Chrome Web Store), and a container image
+pass, the solver-extension end-to-end pass (which downloads the Raptor reCAPTCHA,
+NoneCap hCaptcha, Raptor Turnstile and Captcha Helper packages from the Chrome
+Web Store), and a container image
 build with the OCR tier. It does not exercise:
 
 - a real ARTEX task container (the bridge, the egress proxy, the read-only

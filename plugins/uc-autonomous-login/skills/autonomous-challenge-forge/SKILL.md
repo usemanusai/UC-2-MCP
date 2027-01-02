@@ -95,10 +95,10 @@ Classify using observed behavior, not only visual appearance:
 
 | Evidence | Family class | Typical path |
 | :--- | :--- | :--- |
-| Image grid with prompt/tile selection | `image_grid` | Extension or vision/coordinate clicks. |
+| Image grid with prompt/tile selection | `image_grid` | Extension or vision/coordinate clicks. reCAPTCHA grids route to `raptor-recaptcha`, hCaptcha grids to `nonecap-hcaptcha` (`resolution: "auto"`); give them minutes (`extension_timeout_secs` default 240). |
 | Slider/puzzle with handle + gap + verify code | `slider` | Solver extension + trusted pointer path. |
 | Text image / distorted characters | `text_ocr` | OCR tier with verification semantics; reload for a fresh image when unreadable or rejected, detect OCR misreads, and track whether the solver or route submits. |
-| Checkbox/iframe token widget | `turnstile` / `recaptcha` / `hcaptcha` | Solver extension or provider; token readback. |
+| Checkbox/iframe token widget | `turnstile` / `recaptcha` / `hcaptcha` | Solver extension or provider; token readback. reCAPTCHA and hCaptcha use the catalogue solvers (`raptor-recaptcha`, `nonecap-hcaptcha`) that click the image grid to a token. |
 | Managed interstitial with no puzzle | `managed` | Egress reputation/fingerprint/proof-of-work path; may be unsolvable from current egress. |
 | Score-only/invisible | `score` | No interactive solve; adjust egress/fingerprint or classify as blocked. |
 | Unknown visual/behavioral signature | `unknown` | Forge new adapter/solver; capture corpus for learning loop. |
