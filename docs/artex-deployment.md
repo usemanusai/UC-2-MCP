@@ -206,7 +206,7 @@ startup, preserving any entries already there.
 
 ### Solver extensions
 
-The six Chrome Web Store resolvers are the solving path; the REA capture suite
+The eight Chrome Web Store resolvers are the solving path; the REA capture suite
 is loaded alongside them for the fourth locator tier and live-selector bridge,
 not as a CAPTCHA solver. `mcp_uc_seed_session` with `solver_slugs` merges the
 external registry first; it downloads each store CRX from the Chrome Web Store
@@ -261,8 +261,10 @@ js.hcaptcha.com             hCaptcha
 ```
 
 Give the extension path room. On the 2-CPU container cap a solver can need more
-than the 90-second default: `extension_timeout_secs: 180` cleared Turnstile
-inside 120 seconds.
+than the 45-second default: `extension_timeout_secs: 180` cleared Turnstile
+inside 120 seconds. reCAPTCHA and hCaptcha default to 240 seconds because their
+image-grid solvers click round after round; pass `extension_timeout_secs`
+explicitly when you need longer.
 
 ### Local OCR tier
 
@@ -347,31 +349,38 @@ refresh the bundle after edits with
 
 ### hCaptcha and reCAPTCHA
 
-No extension in the UC-2 catalogue declares the hCaptcha or reCAPTCHA
-capability, so `mcp_uc_list_solvers` reports both under `uncovered_kinds` and
-`mcp_uc_resolve_challenge` cannot pick one by family. That is a catalogue gap,
-not a server limitation: an operator can supply any unpacked hCaptcha or
-reCAPTCHA extension and the server drives it. The Raptor reCAPTCHA package was
-removed from the catalogue because it loads and receives its settings but never
-produces a token.
+The catalogue carries both image-grid solvers: `raptor-recaptcha` (the Raptor
+reCAPTCHA extension, priority 10) and `nonecap-hcaptcha` (NoneCap hCaptcha,
+priority 14). Their records declare the `recaptcha` and `hcaptcha`
+capabilities, so `mcp_uc_list_solvers` no longer lists those families under
+`uncovered_kinds`, and `mcp_uc_resolve_challenge` picks the solver by family in
+`resolution: "auto"` or `"extension"`. Both are free, need no account or key,
+and click the tiles in the page until the token appears — which can take
+minutes, hence the 240-second default `extension_timeout_secs`.
 
 ```jsonc
-// 1. Unpack the extension into the task workspace, then:
+// 1. Install the solvers and load them with the launch.
+{ "name": "mcp_uc_seed_session",
+  "arguments": { "profile_path": "/workspace/.uc-mcp/profiles/rc",
+                 "solver_slugs": ["raptor-recaptcha", "nonecap-hcaptcha"] } }
 { "name": "mcp_uc_browser_launch",
-  "arguments": { "target_url": "https://target/hcaptcha", "headless_mode": false,
-                 "extension_dirs": ["/workspace/ext/hcaptcha-solver"] } }
+  "arguments": { "target_url": "https://target/recaptcha", "headless_mode": false,
+                 "extension_dirs": ["<seed_session solver_installs directories>"] } }
 
-// 2. Resolve it. No catalogue solver handles the family, so the server polls
-//    the operator-supplied extension for the widget and the token.
+// 2. Resolve it. The launch writes each solver's settings document before the
+//    first navigation, because a content script only sees its settings in a
+//    page that loads after the document is written.
 { "name": "mcp_uc_resolve_challenge",
-  "arguments": { "challenge_type": "standard_verification", "captcha_kind": "hcaptcha",
-                 "resolution": "extension", "extension_timeout_secs": 180 } }
+  "arguments": { "challenge_type": "standard_verification", "captcha_kind": "recaptcha",
+                 "resolution": "auto", "extension_timeout_secs": 240 } }
 ```
 
-The result carries `"operator_supplied": true` and `"solver": null` so the
-report never claims a catalogue solver did the work. `cleared` and
-`token_present` are still measured from the page, so a silent failure stays
-visible.
+A solver passed through `solver_dirs` that is not in the catalogue is still
+driven as an operator-supplied extension and the result carries
+`"operator_supplied": true` and `"solver": null` so the report never claims a
+catalogue solver did the work. `cleared` and `token_present` are measured from
+the page (the token field is read with a valid selector list), so a silent
+failure stays visible.
 
 ### Managed challenges
 

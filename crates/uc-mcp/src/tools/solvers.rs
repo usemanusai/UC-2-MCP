@@ -1,4 +1,4 @@
-//! The seven solver extensions in the UC-2 catalogue (six Chrome Web Store packages plus the REA capture suite).
+//! The ten solver extensions in the UC-2 catalogue (eight Chrome Web Store packages plus the local inpainting slider solver and the REA capture suite).
 //!
 //! UC-2 ships a curated set of Chrome Web Store solver extensions
 //! (`uc_env::solvers::SOLVERS`). This module exposes that catalogue as a tool,
@@ -375,8 +375,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_catalogue_has_eight_solvers() {
-        assert_eq!(catalogue().len(), 8);
+    fn the_catalogue_has_ten_solvers() {
+        assert_eq!(catalogue().len(), 10);
     }
 
     #[test]
@@ -397,8 +397,9 @@ mod tests {
         }
         // Site login has no catalogue extension: UC fills login forms itself
         // through CDP `Input.insertText`, so the gap is reported, not papered
-        // over with an extension that cannot fill a field.
-        assert_eq!(uncovered, vec!["recaptcha", "hcaptcha", "site_login"]);
+        // over with an extension that cannot fill a field. reCAPTCHA and
+        // hCaptcha are covered by their image-grid solvers.
+        assert_eq!(uncovered, vec!["site_login"]);
     }
 
     #[test]

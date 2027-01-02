@@ -25,7 +25,7 @@ Real Chrome, human-shaped input, patched fingerprints, and a challenge resolver 
 - **Isolated device fingerprints.** Every profile gets its own persistent device identity (User-Agent, platform, locale/timezone, screen/viewport, device scale, hardware concurrency/memory, WebGL vendor/renderer, deterministic canvas/audio noise seeds) stored in `uc-device-fingerprint.json`; fresh profiles get a fresh identity and a reused profile keeps its identity.
 - **Human-shaped input.** Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling, drawn from a 200-personality catalogue.
 - **Element resolution that survives redesigns.** Explicit selector, then a 9,936-selector heuristic corpus, then DOM tree search, then the REA extension's live selector map.
-- **Challenges with a paper trail.** In-browser solving, a local CPU OCR tier for text CAPTCHAs, six Chrome Web Store resolvers, the local `inpainting-slider` solver for Aliyun sliders (the REA capture suite is loaded for locator capture, not CAPTCHA solving), a Claude proxy bridge health probe, then provider APIs - each path reports its own outcome, and the outcome is read back from the page rather than taken from the solver's word.
+- **Challenges with a paper trail.** In-browser solving, a local CPU OCR tier for text CAPTCHAs, eight Chrome Web Store resolvers - including the Raptor reCAPTCHA and NoneCap hCaptcha solvers that click image-grid tiles - plus the local `inpainting-slider` solver for Aliyun sliders (the REA capture suite is loaded for locator capture, not CAPTCHA solving), a Claude proxy bridge health probe, then provider APIs - each path reports its own outcome, and the outcome is read back from the page rather than taken from the solver's word.
 - **Egress control.** Proxy rotation, residential ASN validation, and a per-task recording proxy.
 - **Evidence.** PNG screenshots, a SQLite tool-call ledger exportable as JSON or CSV, and native CDP network capture that produces redacted HAR 1.2, an API endpoint inventory with inferred schemas, and OpenAPI 3.1 from the launch document through XHR/fetch, WebSockets, and server-sent events.
 - **No reimplementation.** Every tool delegates to an existing [UC-2](https://github.com/usemanusai/UC-2) crate and adds only the MCP surface: typed JSON schemas, session lifetime, and telemetry.
@@ -70,17 +70,17 @@ Real captures from the container image driving the [test lab](https://uc-test.ze
 
 `mcp_uc_interact_human` types with Gaussian inter-key timing and submits; the lab sets a session cookie and redirects to the protected page. On `/turnstile-real` the same human-like click lands on the real Turnstile site key's checkbox through a residential egress, the widget issues a token, and Verify posts it to Cloudflare's siteverify, which answers success.
 
-| Cloudflare managed challenge | reCAPTCHA v2 |
+| Cloudflare managed challenge | reCAPTCHA v2 image grid, solved by the extension |
 | :---: | :---: |
-| ![Managed challenge cleared](docs/assets/challenge.gif) | ![reCAPTCHA v2 checkbox cleared](docs/assets/recaptcha.gif) |
+| ![Managed challenge cleared](docs/assets/challenge.gif) | ![The reCAPTCHA v2 image grid being solved: select all squares with stairs](docs/assets/recaptcha.gif) |
 
-`/challenge` sits behind a real Cloudflare WAF managed challenge: `mcp_uc_resolve_challenge` clears the interstitial through a residential egress and the origin's page loads. On `/recaptcha` the checkbox is clicked with a Bézier cursor path and the token is read back from the page.
+`/challenge` sits behind a real Cloudflare WAF managed challenge: `mcp_uc_resolve_challenge` clears the interstitial through a residential egress and the origin's page loads. On the lab's `/recaptcha` (the always-pass test key, checkbox only) the checkbox is clicked with a Bézier cursor path and the token is read back from the page. The clip above is a real image-grid challenge: `mcp_uc_resolve_challenge` with `captcha_kind: "recaptcha"` (`resolution: "auto"`) picks the `raptor-recaptcha` extension, which opens the grid, clicks the squares and writes the token - `token_present: true` is read from the page - against Google's reCAPTCHA v2 demo page.
 
 | hCaptcha | Text CAPTCHA, read on the CPU |
 | :---: | :---: |
 | ![hCaptcha checkbox cleared](docs/assets/hcaptcha.gif) | ![Text CAPTCHA read by the local OCR tier](docs/assets/text-captcha.gif) |
 
-The text CAPTCHA never leaves the machine: the local OCR tier captures the image, runs an eleven-judge panel over it, confirms the reading with a second panel of different renderings, types the answer and submits. The hCaptcha checkbox is the same human-like click. Both pages also solve themselves for a visitor: the text CAPTCHA page asks the worker for the answer it issued, types it and submits, and the hCaptcha page requests its token through hCaptcha's JavaScript API.
+The text CAPTCHA never leaves the machine: the local OCR tier captures the image, runs an eleven-judge panel over it, confirms the reading with a second panel of different renderings, types the answer and submits. On the lab's `/hcaptcha` page (the always-pass test key) the hCaptcha checkbox is the same human-like click. A real hCaptcha image grid is solved by the `nonecap-hcaptcha` extension (`captcha_kind: "hcaptcha"`, `resolution: "auto"`), which clicks the tiles until the token appears. Both pages also solve themselves for a visitor: the text CAPTCHA page asks the worker for the answer it issued, types it and submits, and the hCaptcha page requests its token through hCaptcha's JavaScript API.
 
 | Inpainting slider, solved in the page | Slider verified |
 | :---: | :---: |
@@ -100,7 +100,7 @@ The lab, with the target pages these clips run against:
 | **Isolated device fingerprints** | Every profile gets its own persistent device identity (User-Agent, platform, locale/timezone, screen/viewport, device scale, hardware concurrency/memory, WebGL vendor/renderer, deterministic canvas/audio noise seeds) stored in `uc-device-fingerprint.json`. Fresh profiles get a fresh identity; the same profile keeps its identity. Native CDP overrides apply at launch and the stealth payload registers for every new document. |
 | **Human-shaped input** | Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling, drawn from a 200-personality catalogue. |
 | **Element resolution that survives redesigns** | Explicit selector, then a 9,936-selector heuristic corpus, then DOM tree search, then the REA extension's live selector map. An explicit selector that misses is rejected under `strict_explicit` (default) with `fallback: true` and the requested/fallback selectors instead of silently using a lookalike element. |
-| **Challenge handling with a paper trail** | In-browser solving, a local CPU OCR tier for text CAPTCHAs, six Chrome Web Store resolvers, the local `inpainting-slider` solver for Aliyun sliders (the REA capture suite is for locator capture, not CAPTCHA solving), a Claude proxy bridge health probe, then provider APIs - each path reports its own outcome. `challenge_stage` separates page challenges from inline form CAPTCHAs, and `blocked_page` flags block-page/egress markers before credentials are submitted. |
+| **Challenge handling with a paper trail** | In-browser solving, a local CPU OCR tier for text CAPTCHAs, eight Chrome Web Store resolvers (Raptor reCAPTCHA, Raptor Turnstile, NoneCap hCaptcha, Captcha Helper, CaptchaX, BlazCaptcha, Auto CAPTCHA with LLM and the Universal CAPTCHA Detector), the local `inpainting-slider` solver for Aliyun sliders (the REA capture suite is for locator capture, not CAPTCHA solving), a Claude proxy bridge health probe, then provider APIs - each path reports its own outcome. `challenge_stage` separates page challenges from inline form CAPTCHAs, and `blocked_page` flags block-page/egress markers before credentials are submitted. |
 | **Egress control** | Proxy rotation, residential ASN validation, and a per-task recording proxy. |
 | **Evidence** | PNG screenshots, a SQLite tool-call ledger exportable as JSON or CSV, and native CDP network capture producing redacted HAR 1.2, API/OpenAPI schemas, and WebSocket/SSE artifacts. Page evidence also reports `challenge_stage` and `blocked_page` diagnostics. |
 
@@ -113,7 +113,7 @@ The lab, with the target pages these clips run against:
 | `mcp_uc_locate_element` | Four-tier resolution: explicit selector, 9,936-selector corpus, DOM tree search, REA live selector map; `frame_path` (numeric iframe indexes) restricts resolution to one iframe path. When `explicit_selector` is supplied, `strict_explicit` (default `true`) rejects a lower-tier fallback with `resolved: false`, `fallback: true`, `requested_selector`, `fallback_selector`, `rejected_selector`, and a rejection entry in `attempts` instead of silently accepting a different element. Set `strict_explicit: false` to keep the fallback resolved and receive the same fallback metadata additively. Parameters: `element_type` (required), `explicit_selector`, `strict_explicit` (default `true`), `frame_path`, `field`, `timeout_secs` (default `10`), `verify_render` (default `true`, rejects elements that fail the honeypot render check). |
 | `mcp_uc_extract_accessibility_tree` | Returns the page's accessibility node graph, with `max_depth` derived from parent links. Parameters: `max_depth` (default `12`), `include_ignored` (default `false`), `max_nodes` (default `2000`). |
 | `mcp_uc_interact_human` | Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling; selector actions resolve in the main document and same-origin iframes. Parameters: `action` (required: `click`, `type`, or `scroll`), `selector`, `text_content`, `target_x`, `target_y`, `allow_misclick` (default `true`), `clear_first` (default `true`), `submit_after_typing` (default `false`). |
-| `mcp_uc_resolve_challenge` | In-browser solving, the local CPU OCR tier, the solver extensions, the Claude proxy bridge health probe, then provider APIs. For `captcha_kind: "slider"` the `inpainting-slider` extension locates the gap, publishes the target and handle geometry on `#uc-inpainting-slider-status`, and the tool drives the trusted pointer through XTest (`xdotool`) when available or CDP `Input.dispatchMouseEvent` otherwise, reporting the extension's verdict under `slider`. Parameters: `challenge_type` (required), `site_key`, `page_url`, `resolution` (default `auto`; `in_browser`, `extension`, `ocr`, or `provider`), `captcha_kind`, `solver_slug`, `solver_dirs`, `solver_secrets`, `extension_timeout_secs` (default `45`), `provider`, `api_key`, `task_type`, `params`, `max_attempts` (default `5`), `settle_delay_secs` (default `5`), `use_claude_proxy` (default `true`). |
+| `mcp_uc_resolve_challenge` | In-browser solving, the local CPU OCR tier, the solver extensions, the Claude proxy bridge health probe, then provider APIs. For `captcha_kind: "slider"` the `inpainting-slider` extension locates the gap, publishes the target and handle geometry on `#uc-inpainting-slider-status`, and the tool drives the trusted pointer through XTest (`xdotool`) when available or CDP `Input.dispatchMouseEvent` otherwise, reporting the extension's verdict under `slider`. Parameters: `challenge_type` (required), `site_key`, `page_url`, `resolution` (default `auto`; `in_browser`, `extension`, `ocr`, or `provider`), `captcha_kind`, `solver_slug`, `solver_dirs`, `solver_secrets`, `extension_timeout_secs` (default `45`; `240` for reCAPTCHA and hCaptcha image grids), `provider`, `api_key`, `task_type`, `params`, `max_attempts` (default `5`), `settle_delay_secs` (default `5`), `use_claude_proxy` (default `true`). |
 | `mcp_uc_configure_proxy` | Loads and rotates proxies (`mode` must be `static` or `rotating`), validates residential ASN quality, reports the egress binding. Rejects credentialed entries; chain through `scripts/residential-egress-proxy.js --allow-no-auth --upstream`. Parameters: `proxies`, `mode` (default `static`), `egress_proxy`, `validate_asn` (default `false`), `asn_database`. |
 | `mcp_uc_seed_session` | Writes Chrome `Preferences`, downloads and installs solver packages, prepares an isolated profile. Parameters: `profile_path` (required), `profile_directory` (default `Default`), `extension_dirs`, `solver_slugs`, `project_root`, `pin_extensions` (default `true`), `reset_preferences` (default `true`), `install_solvers` (default `true`), `solver_cache_dir`, `download_timeout_secs` (default `60`). |
 | `mcp_uc_list_solvers` | Lists the solver extensions with their capabilities, host scopes, and required credentials. Merges the external registry over the built-in catalogue once per process and reports whether that succeeded. Parameters: `host`, `captcha_kind`, `include_detection_only` (default `true`). |
@@ -131,29 +131,40 @@ corpus, or interaction model is reimplemented here.
 
 ## Solver extensions
 
-UC-2 ships a curated catalogue of six Chrome Web Store resolvers plus the
+UC-2 ships a curated catalogue of eight Chrome Web Store resolvers plus the
 REA capture suite and the local inpainting slider solver
-(`uc_env::solvers::SOLVERS`, eight records). `mcp_uc_list_solvers` exposes it,
+(`uc_env::solvers::SOLVERS`, ten records). `mcp_uc_list_solvers` exposes it,
 `mcp_uc_seed_session` downloads and installs packages, and
 `mcp_uc_resolve_challenge` activates one through the `Extensions` CDP domain.
 
-| Slug | Handles | Priority | Needs |
+| Slug | Handles (capability) | Priority | Needs |
 | :--- | :--- | :--- | :--- |
-| `raptor-turnstile` | Turnstile | 12 | none |
-| `inpainting-slider` | slider, detection | 16 | none (local unpacked) |
-| `captcha-helper` | text, numeric, grid, slider | 20 | none |
-| `captchax` | text | 24 | none |
-| `blazcaptcha` | text | 28 | none |
-| `auto-captcha-llm` | text, numeric | 32 | BYOK provider, key, model |
-| `rea-extractor` | capture, detection | 36 | none (local unpacked) |
-| `universal-captcha-detector` | detection only | 40 | none |
+| `raptor-recaptcha` | reCAPTCHA image grid (`recaptcha`, `detection`) | 10 | none |
+| `raptor-turnstile` | Turnstile (`turnstile`, `detection`) | 12 | none |
+| `nonecap-hcaptcha` | hCaptcha image grid, drag and point challenges (`hcaptcha`, `detection`) | 14 | none |
+| `inpainting-slider` | slider (`slider`, `detection`) | 16 | none (local unpacked) |
+| `captcha-helper` | text, numeric, grid, slider (`image-text`, `numeric-text`, `image-grid`, `slider`, `detection`) | 20 | none |
+| `captchax` | text (`image-text`, `detection`) | 24 | none |
+| `blazcaptcha` | text (`image-text`, `detection`) | 28 | none |
+| `auto-captcha-llm` | text, numeric (`numeric-text`, `image-text`) | 32 | BYOK provider, key, model |
+| `rea-extractor` | capture (`capture`, `detection`) | 36 | none (local unpacked) |
+| `universal-captcha-detector` | detection only (`detection`) | 40 | none |
 
-reCAPTCHA, hCaptcha and site-specific login autofill have **no** extension in
-the catalogue; `mcp_uc_list_solvers` reports them under `uncovered_kinds`. That
-is a catalogue gap, not a server limit: pass any unpacked reCAPTCHA or hCaptcha
-extension in `solver_dirs` and `mcp_uc_resolve_challenge` drives it, reporting
-`"operator_supplied": true` with `"solver": null` so the result never claims a
-catalogue solver did the work. UC fills login forms itself through CDP
+reCAPTCHA and hCaptcha image grids are solved in the page by the Raptor
+reCAPTCHA and NoneCap hCaptcha extensions: the extension opens the challenge,
+clicks the tiles round after round and writes the token, and the server waits
+for the token on the page (the `auto` and `extension` resolutions both pick the
+catalogue solver by capability). Those solves can take minutes, so
+`extension_timeout_secs` defaults to 240 for reCAPTCHA and hCaptcha and 45 for
+the other families. NoneCap's free tier registers once per network per day, so
+from a shared egress the extension can report that the free solves for that
+network were already claimed; an operator key or a different hCaptcha solver
+covers that case. A different unpacked reCAPTCHA or hCaptcha extension can
+still be passed in `solver_dirs`; it is driven as an operator-supplied solver
+(`"operator_supplied": true`, `"solver": null`) so the result never claims a
+catalogue solver did the work. Site-specific login autofill is the only family
+with **no** extension in the catalogue, and `mcp_uc_list_solvers` reports that
+gap under `uncovered_kinds`. UC fills login forms itself through CDP
 `Input.insertText`, so no extension is needed for that.
 
 The catalogue is not only what this build compiled in. `mcp_uc_list_solvers`
@@ -350,9 +361,12 @@ above. Set them where `uc` runs, not in the `uc-mcp` environment.
   each path's outcome honestly rather than claiming a solve it did not get;
   [docs/artex-deployment.md](docs/artex-deployment.md) has the measured results
   and the egress options.
-- **Image-grid CAPTCHAs are covered by extensions.** When one loads but produces
-  no token, `skills/captcha-vision-solve/` lets the agent's own vision model
-  classify the tiles and click them by coordinate.
+- **Image-grid CAPTCHAs are covered by extensions.** reCAPTCHA grids are solved
+  by `raptor-recaptcha`, hCaptcha grids by `nonecap-hcaptcha`; both click the
+  tiles in the page, may take minutes, and need the solver loaded before the
+  page navigates (`mcp_uc_browser_launch` loads and configures it first). When
+  a solver produces no token, `skills/captcha-vision-solve/` lets the agent's
+  own vision model classify the tiles and click them by coordinate.
 - **The local OCR tier needs its Python dependencies.** Without `rapidocr`
   *and* `onnxruntime` installed it reports no reading and the switchboard falls
   through to the next path.
@@ -522,12 +536,12 @@ The values must be the **qualified** names. ARTEX matches these lists with
 ## Development
 
 ```bash
-cargo test -p uc-mcp                                 # 116 unit tests
+cargo test -p uc-mcp                                 # 118 unit tests
 python -m unittest discover -s services/egress-mesh -p 'test_*.py'  # 4 egress bridge tests
-node scripts/mcp-smoke.js target/debug/uc-mcp        # 111 MCP conformance checks
+node scripts/mcp-smoke.js target/debug/uc-mcp        # 113 MCP conformance checks
 node scripts/mcp-http-e2e.js target/debug/uc-mcp     # 13 HTTP transport and CLI checks
 node scripts/mcp-browser-e2e.js target/debug/uc-mcp  # 54 real-browser checks
-node scripts/mcp-solver-e2e.js target/debug/uc-mcp   # 29 solver-extension checks
+node scripts/mcp-solver-e2e.js target/debug/uc-mcp   # 43 solver-extension checks
 ```
 
 `scripts/mcp-smoke.js` spawns the binary, performs the `initialize` handshake,
@@ -547,14 +561,16 @@ human WPM timing, a Bézier click, a scroll, the accessibility tree with
 `challenge_stage`/`blocked_page` checks on a normal and an access-denied page,
 and teardown. It needs a Chrome installation and takes about thirty seconds.
 
-`scripts/mcp-solver-e2e.js` downloads the Raptor Turnstile and Captcha Helper
-packages from the Chrome Web Store, seeds a profile with them, launches Chrome,
-asserts both loaded over CDP and that the post-launch configurator wrote each
-one's storage in its own popup context, then drives `mcp_uc_resolve_challenge`
-down the extension path: the Turnstile family routes to Raptor Turnstile, an
-image family routes to Captcha Helper and reports `cleared: false` with the
-unverifiable note, and a pinned solver that cannot handle the family is refused.
-It needs network access to the Chrome Web Store and runs in CI on every pull
+`scripts/mcp-solver-e2e.js` downloads the Raptor reCAPTCHA, NoneCap hCaptcha,
+Raptor Turnstile and Captcha Helper packages from the Chrome Web Store, seeds a
+profile with them, launches Chrome, asserts all four loaded over CDP and that
+the post-launch configurator wrote each one's storage in its own popup context,
+then drives `mcp_uc_resolve_challenge` down the extension path: reCAPTCHA
+routes to Raptor reCAPTCHA, hCaptcha to NoneCap hCaptcha, Turnstile to Raptor
+Turnstile, an image family routes to Captcha Helper and reports `cleared: false`
+with the unverifiable note, a page with no challenge widget is never reported
+as cleared, and a pinned solver that cannot handle the family is refused. It
+needs network access to the Chrome Web Store and runs in CI on every pull
 request.
 
 ### Layout

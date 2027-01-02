@@ -42,8 +42,13 @@ pub const CAPTCHA_API_KEY_ENV: &str = "UC_CAPTCHA_API_KEY";
 /// Environment variable selecting the provider.
 pub const CAPTCHA_SERVICE_ENV: &str = "UC_CAPTCHA_SERVICE";
 
-/// Default window an activated extension gets to clear the challenge.
+/// Default window an activated extension gets to clear a challenge that is
+/// not an image grid (Turnstile, sliders, text families).
 const DEFAULT_EXTENSION_TIMEOUT_SECS: u64 = 45;
+
+/// Default window for reCAPTCHA and hCaptcha. Their image-grid solvers click
+/// tiles round after round and can take minutes before the token appears.
+const DEFAULT_IMAGE_GRID_EXTENSION_TIMEOUT_SECS: u64 = 240;
 
 /// Challenge categories the switchboard resolves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -178,9 +183,10 @@ pub struct ResolveChallengeArgs {
     /// BYOK and site credentials for the extension resolvers.
     #[serde(default)]
     pub solver_secrets: Option<SolverSecretsArgs>,
-    /// Seconds an activated extension gets to clear the challenge.
-    #[serde(default = "default_extension_timeout")]
-    pub extension_timeout_secs: u64,
+    /// Seconds an activated extension gets to clear the challenge. Defaults to
+    /// 240 for reCAPTCHA and hCaptcha image-grid solving, 45 for other families.
+    #[serde(default)]
+    pub extension_timeout_secs: Option<u64>,
     /// Provider override: `capsolver`, `2captcha`, `anticaptcha`, or `local`.
     #[serde(default)]
     pub provider: Option<String>,
@@ -208,8 +214,11 @@ fn default_resolution() -> String {
     "auto".to_string()
 }
 
-fn default_extension_timeout() -> u64 {
-    DEFAULT_EXTENSION_TIMEOUT_SECS
+fn default_extension_timeout(kind: CaptchaKind) -> u64 {
+    match kind {
+        CaptchaKind::Recaptcha | CaptchaKind::Hcaptcha => DEFAULT_IMAGE_GRID_EXTENSION_TIMEOUT_SECS,
+        _ => DEFAULT_EXTENSION_TIMEOUT_SECS,
+    }
 }
 
 fn default_attempts() -> usize {
@@ -349,7 +358,7 @@ fn widget_probe_script(kind: CaptchaKind) -> Option<String> {
         "false".to_string()
     } else {
         format!(
-            "(() => {{ const f = document.querySelector('textarea[name=\"{field}\", input[name=\"{field}\"]'); return !!(f && f.value); }})()"
+            "(() => {{ const f = document.querySelector('textarea[name=\"{field}\"], input[name=\"{field}\"]'); return !!(f && f.value); }})()"
         )
     };
     Some(format!(
@@ -432,6 +441,15 @@ fn unverifiable_family_note(kind: CaptchaKind) -> Option<&'static str> {
     )
 }
 
+/// Whether one poll of the page shows the challenge is clear.
+///
+/// A token is the proof. A widget that left the page only counts when it was on
+/// the page to begin with: a page with no widget at all has no challenge to
+/// clear, and reporting it cleared was a false positive.
+fn poll_cleared(token: bool, widget: bool, ever_saw_widget: bool, cloudflare_clear: bool) -> bool {
+    token || (ever_saw_widget && !widget && cloudflare_clear)
+}
+
 /// Poll until the challenge clears, the token appears, or `timeout` elapses.
 ///
 /// `detect_challenge` only knows Cloudflare's interstitial and Turnstile, so a
@@ -455,14 +473,18 @@ async fn poll_for_clear(
     let mut polls = 0u32;
     let mut widget_seen = false;
     let mut token_seen = false;
+    let mut ever_saw_widget = false;
     while std::time::Instant::now() < deadline {
         polls += 1;
         let widget = widget_present(&mut session.cdp, kind).await;
         let token = token_present(&mut session.cdp, kind).await;
         widget_seen = widget;
         token_seen = token;
+        if widget {
+            ever_saw_widget = true;
+        }
         let cloudflare_clear = detect_challenge(&mut session.cdp).await.is_none();
-        if token || (!widget && cloudflare_clear) {
+        if poll_cleared(token, widget, ever_saw_widget, cloudflare_clear) {
             cleared = true;
             break;
         }
@@ -1340,7 +1362,11 @@ pub async fn resolve_challenge(
             args.solver_slug.as_deref(),
             &args.solver_dirs,
             &secrets,
-            Duration::from_secs(args.extension_timeout_secs.max(1)),
+            Duration::from_secs(
+                args.extension_timeout_secs
+                    .unwrap_or_else(|| default_extension_timeout(kind))
+                    .max(1),
+            ),
         )
         .await;
         let cleared = step
@@ -1624,6 +1650,65 @@ mod tests {
         let turnstile = widget_probe_script(CaptchaKind::Turnstile).expect("turnstile probe");
         assert!(turnstile.contains("cf-turnstile"));
         assert!(turnstile.contains("cf-turnstile-response"));
+
+        // The token probe must be a single valid selector list: the earlier
+        // form kept the comma inside the first attribute selector, so
+        // querySelector threw and token_present was always false.
+        for (kind, field) in [
+            (CaptchaKind::Recaptcha, "g-recaptcha-response"),
+            (CaptchaKind::Hcaptcha, "h-captcha-response"),
+            (CaptchaKind::Turnstile, "cf-turnstile-response"),
+        ] {
+            let script = widget_probe_script(kind).expect("probe");
+            let expected = format!("textarea[name=\"{field}\"], input[name=\"{field}\"]");
+            assert!(script.contains(&expected), "{}: {script}", kind.as_str());
+            assert!(
+                !script.contains(&format!("name=\"{field}\",")),
+                "{} keeps the malformed selector: {script}",
+                kind.as_str()
+            );
+        }
+    }
+
+    #[test]
+    fn image_grid_families_get_a_longer_extension_window() {
+        assert_eq!(
+            default_extension_timeout(CaptchaKind::Recaptcha),
+            DEFAULT_IMAGE_GRID_EXTENSION_TIMEOUT_SECS
+        );
+        assert_eq!(
+            default_extension_timeout(CaptchaKind::Hcaptcha),
+            DEFAULT_IMAGE_GRID_EXTENSION_TIMEOUT_SECS
+        );
+        for kind in [
+            CaptchaKind::Turnstile,
+            CaptchaKind::Slider,
+            CaptchaKind::ImageText,
+            CaptchaKind::NumericText,
+        ] {
+            assert_eq!(
+                default_extension_timeout(kind),
+                DEFAULT_EXTENSION_TIMEOUT_SECS,
+                "{}",
+                kind.as_str()
+            );
+        }
+    }
+
+    #[test]
+    fn a_page_without_a_widget_is_not_reported_as_cleared() {
+        // No widget was ever seen and no token appeared: nothing was cleared.
+        assert!(!poll_cleared(false, false, false, true));
+        // The widget is still on the page without a token.
+        assert!(!poll_cleared(false, true, true, true));
+        // A widget that was seen and has since left the page, with no
+        // Cloudflare interstitial left behind, is a clear.
+        assert!(poll_cleared(false, false, true, true));
+        // A persisting Cloudflare interstitial is not clear even if the widget
+        // left.
+        assert!(!poll_cleared(false, false, true, false));
+        // A token is proof on its own.
+        assert!(poll_cleared(true, true, true, false));
     }
 
     #[test]

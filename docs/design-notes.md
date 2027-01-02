@@ -174,3 +174,35 @@ stopped at a two-pixel residual and carried a target bias piece that could
 leave a drag 2 to 4 px short of the target. Stale X sockets and locks from a
 previous Xvfb are cleaned when a display number is reclaimed, so container
 restarts do not exhaust the 99-114 display range.
+
+## hCaptcha and reCAPTCHA image-grid solvers
+
+The UC-2 catalogue carries two free image-grid solvers with the `recaptcha` and
+`hcaptcha` capabilities: the Raptor reCAPTCHA extension (priority 10) and
+NoneCap hCaptcha (priority 14). Both click the tiles in the page and write the
+token, and the server waits for that token instead of assuming a widget that
+disappeared was cleared.
+
+Four defects had to be fixed for that route to work end to end, and each is
+worth keeping in mind before changing the surrounding code:
+
+- **The widget probe's token selector was malformed.** It interpolated one
+  attribute selector per family as `textarea[name="X", input[name="X"]` - the
+  comma inside the first selector made `querySelector` throw, so `token_present`
+  was always `false`. It is now a valid selector list.
+- **The launch navigated before the extensions were loaded and configured.**
+  A content script is injected when the page loads, so a solver loaded after
+  navigation never saw the page or its settings. The launch now loads and
+  configures every extension first and navigates afterwards.
+- **The default extension window was 45 s.** A reCAPTCHA or hCaptcha image-grid
+  solver needs minutes. `extension_timeout_secs` defaults to 240 for those two
+  families and stays 45 for the rest, under the 300 s per-call deadline.
+- **A page with no widget was reported as cleared.** The poll treated an absent
+  widget plus no Cloudflare interstitial as a clear, which is true of any page
+  without a challenge. A widget that leaves the page only counts when the page
+  had one.
+
+The Raptor reCAPTCHA record had been removed from the catalogue on a
+false-negative test: the lab's `/recaptcha` page uses Google's always-pass test
+site key, which shows only a checkbox and never an image grid. Against a real
+reCAPTCHA v2 image challenge the extension auto-opens and solves the grid.

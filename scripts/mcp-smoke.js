@@ -275,8 +275,8 @@ function check(name, condition, detail) {
   check("list_solvers succeeds", solvers.result && !solvers.result.isError);
   const solverPayload = JSON.parse(textOf(solvers.result));
   check(
-    "the solver catalogue has eight entries",
-    solverPayload.catalogue_size === 8,
+    "the solver catalogue has ten entries",
+    solverPayload.catalogue_size === 10,
     String(solverPayload.catalogue_size)
   );
   check(
@@ -293,7 +293,9 @@ function check(name, condition, detail) {
   );
   const slugs = solverPayload.solvers.map((solver) => solver.slug);
   for (const slug of [
+    "raptor-recaptcha",
     "raptor-turnstile",
+    "nonecap-hcaptcha",
     "inpainting-slider",
     "captcha-helper",
     "captchax",
@@ -310,14 +312,15 @@ function check(name, condition, detail) {
     JSON.stringify(Object.keys(solverPayload.captcha_kinds))
   );
   check(
-    "hCaptcha is reported as uncovered by extensions",
-    solverPayload.uncovered_kinds.includes("hcaptcha"),
-    JSON.stringify(solverPayload.uncovered_kinds)
+    "hCaptcha routes to the NoneCap hCaptcha extension",
+    solverPayload.captcha_kinds.hcaptcha.includes("nonecap-hcaptcha") &&
+      !solverPayload.uncovered_kinds.includes("hcaptcha"),
+    JSON.stringify(solverPayload.captcha_kinds.hcaptcha)
   );
   check(
-    "reCAPTCHA is reported as uncovered by extensions",
-    solverPayload.uncovered_kinds.includes("recaptcha") &&
-      solverPayload.captcha_kinds.recaptcha.length === 0,
+    "reCAPTCHA routes to the Raptor reCAPTCHA extension",
+    solverPayload.captcha_kinds.recaptcha.includes("raptor-recaptcha") &&
+      !solverPayload.uncovered_kinds.includes("recaptcha"),
     JSON.stringify(solverPayload.captcha_kinds.recaptcha)
   );
   check(

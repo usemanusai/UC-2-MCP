@@ -127,10 +127,13 @@ async function call(tool, args) {
 
   const seeded = await call("mcp_uc_seed_session", {
     profile_path: profile,
-    solver_slugs: ["raptor-turnstile", "captcha-helper"],
+    solver_slugs: ["raptor-recaptcha", "nonecap-hcaptcha", "raptor-turnstile", "captcha-helper"],
     download_timeout_secs: 180,
   });
-  check("seed_session reports two installs", seeded.solver_installs.length === 2);
+  check("seed_session reports four installs", seeded.solver_installs.length === 4);
+  // Solvers whose record carries a storage document get the force-on block;
+  // one that keeps no settings (NoneCap hCaptcha) is skipped on purpose.
+  const forced = new Set(["raptor-recaptcha", "raptor-turnstile", "captcha-helper"]);
   for (const install of seeded.solver_installs) {
     check(`the ${install.slug} solver downloaded`, install.installed === true, JSON.stringify(install));
     check(`the ${install.slug} CRX landed on disk`, fs.existsSync(install.crx_path), install.crx_path);
@@ -139,13 +142,14 @@ async function call(tool, args) {
       `the ${install.slug} package has a manifest`,
       fs.existsSync(path.join(install.directory, "manifest.json"))
     );
+    const expectedForce = forced.has(install.slug) ? "injected" : "skipped";
     check(
-      `the ${install.slug} force-on patch was injected`,
-      install.force_on === "injected",
+      `the ${install.slug} force-on patch is ${expectedForce}`,
+      install.force_on === expectedForce,
       install.force_on
     );
   }
-  check("the profile was seeded with both extensions", seeded.pinned >= 2, String(seeded.pinned));
+  check("the profile was seeded with all four extensions", seeded.pinned >= 4, String(seeded.pinned));
 
   const directories = seeded.solver_installs.map((install) => install.directory);
   const launched = await call("mcp_uc_browser_launch", {
@@ -157,14 +161,14 @@ async function call(tool, args) {
     persona_seed: 99,
     timeout_secs: 90,
   });
-  check("launch reports both extensions", launched.extensions.length === 2);
+  check("launch reports all four extensions", launched.extensions.length === 4);
   check(
-    "Chrome loaded both extensions over CDP",
+    "Chrome loaded every extension over CDP",
     launched.extensions.every((extension) => extension.loaded === true),
     JSON.stringify(launched.extensions)
   );
   check(
-    "both extensions got an id",
+    "every extension got an id",
     launched.extensions.every(
       (extension) => typeof extension.id === "string" && extension.id.length > 0
     )
@@ -181,8 +185,8 @@ async function call(tool, args) {
   );
   check("the configurator reached Chrome's DevTools endpoint", config.error === null, String(config.error));
   check(
-    "the configurator wrote storage into both extensions",
-    config.configured.length >= 2,
+    "the configurator wrote storage into every extension that keeps a document",
+    config.configured.length >= 3,
     JSON.stringify(config)
   );
   check("the configurator counts the pass as a success", config.success === true, JSON.stringify(config));
@@ -206,7 +210,13 @@ async function call(tool, args) {
     resolved.steps[0].storage_documents_written >= 1,
     String(resolved.steps[0].storage_documents_written)
   );
-  check("the challenge cleared", resolved.resolved === true && resolved.resolved_by === "extension");
+  // The local page holds no Turnstile widget, so there is nothing the page
+  // can prove was cleared: a solver must not report a clear it never measured.
+  check(
+    "a page with no challenge widget is not reported as cleared",
+    resolved.steps[0].cleared === false && resolved.resolved === false,
+    JSON.stringify(resolved.steps[0])
+  );
 
   // The image family routes to the Captcha Helper extension. It has no widget
   // or token to read back, so the extension path must never claim it cleared
@@ -230,6 +240,44 @@ async function call(tool, args) {
     JSON.stringify(image.steps[0])
   );
   check("an unverified image family is not reported as resolved", image.resolved === false, JSON.stringify(image));
+
+  // reCAPTCHA and hCaptcha route to their image-grid solvers by family. The
+  // seeded page holds no real widget, so the solve itself cannot complete
+  // here; the slug the switchboard picks is the contract under test.
+  const recaptchaRoute = await call("mcp_uc_resolve_challenge", {
+    session_id: launched.session_id,
+    challenge_type: "standard_verification",
+    captcha_kind: "recaptcha",
+    resolution: "extension",
+    extension_timeout_secs: 2,
+  });
+  check(
+    "the reCAPTCHA family activates the Raptor reCAPTCHA extension",
+    recaptchaRoute.steps[0].activated === true && recaptchaRoute.steps[0].solver.slug === "raptor-recaptcha",
+    JSON.stringify(recaptchaRoute.steps[0])
+  );
+  check(
+    "the reCAPTCHA solver's settings document was written",
+    recaptchaRoute.steps[0].storage_documents_written >= 1,
+    JSON.stringify(recaptchaRoute.steps[0])
+  );
+  const hcaptchaRoute = await call("mcp_uc_resolve_challenge", {
+    session_id: launched.session_id,
+    challenge_type: "standard_verification",
+    captcha_kind: "hcaptcha",
+    resolution: "extension",
+    extension_timeout_secs: 2,
+  });
+  check(
+    "the hCaptcha family activates the NoneCap hCaptcha extension",
+    hcaptchaRoute.steps[0].activated === true && hcaptchaRoute.steps[0].solver.slug === "nonecap-hcaptcha",
+    JSON.stringify(hcaptchaRoute.steps[0])
+  );
+  check(
+    "the hCaptcha solve is not reported as cleared on a page with no widget",
+    hcaptchaRoute.steps[0].cleared === false,
+    JSON.stringify(hcaptchaRoute.steps[0])
+  );
 
   // A pinned solver that cannot handle the family is refused.
   const pinned = await call("mcp_uc_resolve_challenge", {
