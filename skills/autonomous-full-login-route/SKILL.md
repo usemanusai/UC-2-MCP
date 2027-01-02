@@ -1,0 +1,289 @@
+---
+name: autonomous-full-login-route
+description: "Use this skill whenever the user asks for a full login route, complete login automation, an end-to-end UC-2-MCP login flow from scratch, or a production login route covering mapping, analysis, capability audit, implementation, verification, delivery, and deployment for one or more websites. It runs the complete A-Z pipeline, asks a user-friendly intake menu only when targets or credentials are missing, and never stops at a partial plan or placeholder implementation This is the user-facing entry point for a full login route request; for only the lower-level route-synthesis sub-step without the full intake/deployment pipeline, use autonomous-multi-target-route-synthesis."
+metadata:
+  mcps: uc
+---
+
+# Autonomous full login route
+
+Build and deliver a complete, production-ready login route from scratch using
+UC-2-MCP and its available tools. The skill owns the whole pipeline from target
+intake through deployment:
+
+intake -> full mapping -> analysis -> capability audit -> route development
+from A to Z -> canary verification -> repair until complete -> evidence and
+delivery -> deployment and documentation.
+
+This skill is the user-facing orchestrator. It must execute every phase and
+sub-phase to completion in one run. It must not stop after a plan, a partial
+route, a single-target proof, or a description of missing work.
+
+## Full-execution contract
+
+- Complete every phase and sub-phase; do not finalize with unfinished work.
+- Use real tool calls, real target pages, real credentials, real evidence, and
+  real test results. Never use mocks, fake data, generated dummy values,
+  simulations, demo modes, placeholders, `TODO` markers, or simplified logic.
+- When the skill requires code, write complete, modular, typed, production
+  code with full error handling, retries, validation, persistence, and tests.
+  Prefer Rust for backend, CLI, queue, state, and native helper components.
+  Use current Chrome Manifest V3 APIs for Chrome extensions. Choose maintained
+  Rust GUI frameworks for any GUI work. Use custom free ports after checking
+  availability; never use common default ports.
+- Research every new dependency or browser-extension API through Context7 and
+  live web search before implementation. Do not rely on training-history API
+  details.
+- Update the project documentation wherever behavior, configuration, layout,
+  or tests change. Reuse existing project crates, helpers, schemas, and
+  conventions instead of duplicating them.
+- Work only on authorized targets. Never log, caption, store, or commit
+  passwords, cookies, tokens, or full credential lines. Redact evidence.
+- Close every browser session and clean temporary profiles after each attempt.
+
+## Phase 0 - Intake
+
+If the user already supplied websites, URLs, target files, or credentials, use
+them directly and continue without asking.
+
+If no website/target was supplied, ask one user-friendly menu question with
+these choices:
+
+1. One website URL or domain.
+2. A list of websites, domains, or URLs.
+3. A CSV/JSON/text file containing targets or target+credential rows.
+4. Use targets discovered from the configured project/environment sources.
+
+In the same intake question, ask whether the user will provide valid test
+credentials up front, with these choices:
+
+1. Yes - provide credentials through the configured secure source or file
+   reference.
+2. No - discover credentials from configured sources.
+3. Not needed for mapping; defer authentication to the route runtime.
+
+Do not ask the user to choose selectors, timing, fingerprinting, stealth,
+proxy, extensions, or captcha strategy; UC-2-MCP tools must determine those.
+After intake, proceed autonomously.
+
+Normalize every target into a batch model. A single target is a batch of one;
+a list, CSV column, or target+credential table is a batch of many. Preserve
+target-to-credential association and deduplicate by normalized hostname and
+entry path.
+
+## UC-2-MCP tool map
+
+| Tool | Required use |
+| :--- | :--- |
+| `mcp_uc_list_solvers` | Discover solver extensions, capabilities, host scopes, required secrets, and uncovered challenge kinds. |
+| `mcp_uc_list_sessions` | Inspect live sessions, profiles, ports, and resolved configuration; detect leaks. |
+| `mcp_uc_seed_session` | Prepare an isolated profile and install/configure solver packages. |
+| `mcp_uc_configure_proxy` | Bind, validate, and rotate egress; inspect ASN/binding reports. |
+| `mcp_uc_browser_launch` | Launch isolated Chrome with per-profile fingerprint, proxy, extensions, and CDP session. |
+| `mcp_uc_browser_stealth` | Apply or defer stealth payload according to challenge risk. |
+| `mcp_uc_navigate` | Traverse entry, login, redirect, challenge, and post-login pages. |
+| `mcp_uc_capture_page_evidence` | Capture REA selectors, passive anti-bot verdict, snapshot, forms, storage keys, resource hosts, and post-login verdict. |
+| `mcp_uc_extract_accessibility_tree` | Read page structure, iframes, dialogs, and hidden/ignored nodes. |
+| `mcp_uc_locate_element` | Resolve fields and controls through explicit selector, selector corpus, DOM search, and REA live map. |
+| `mcp_uc_interact_human` | Type, click, scroll, and submit with human-shaped cursor and keystroke dynamics. |
+| `mcp_uc_resolve_challenge` | Detect, attempt, and verify challenge resolution; inspect path, verdict, hint, and codes. |
+| `mcp_uc_screenshot` | Capture visual evidence for mapping, challenge states, and post-login proof. |
+| `mcp_uc_export_telemetry` | Export tool-call and solver statistics for analysis and verification. |
+| `mcp_uc_browser_close` | Close sessions and release resources. |
+
+## Phase 1 - Full mapping
+
+For every target, with an isolated identity and egress:
+
+1. `mcp_uc_list_solvers` and `mcp_uc_list_sessions` to record available
+   capabilities and verify no stale session/profile is reused.
+2. `mcp_uc_seed_session` for a unique profile.
+3. `mcp_uc_configure_proxy` and record the egress binding and ASN quality.
+4. `mcp_uc_browser_launch` with the isolated profile, per-profile fingerprint,
+   and configured extensions.
+5. `mcp_uc_navigate` to the entry URL and record redirects.
+6. `mcp_uc_capture_page_evidence` with snapshot enabled; record selectors,
+   forms, frames, storage key names, resource hosts, passive anti-bot verdict,
+   and page metadata.
+7. `mcp_uc_extract_accessibility_tree` and `mcp_uc_locate_element` for every
+   candidate field/control; record selector tier and frame path.
+8. `mcp_uc_screenshot` for the login baseline.
+9. Explore non-destructive navigation paths to map multi-step login, SSO,
+   modal login, password reset, MFA, challenge pages, and post-login landing
+   pages.
+10. `mcp_uc_export_telemetry` for the mapping session.
+
+Map every target completely:
+
+- entry URL and full redirect chain;
+- login form count, fields, submit controls, iframe paths, shadow/ignored nodes;
+- multi-step order, modal/overlay behavior, SSO/OAuth paths, MFA/passwordless
+  steps, password reset links;
+- challenge families, widget signatures, verdict/code fields, hints;
+- resource hosts and hosts needing bypass or direct egress;
+- storage key names and post-login URL/title/text/selector indicators;
+- selector stability across two captures and every candidate tier;
+- authenticated navigation graph for post-login objective mapping.
+
+Do not stop at the first login page. If authentication is available, capture
+the post-login surface and the pages needed by the objective.
+
+## Phase 2 - Analyze the map
+
+Produce a structured target analysis before writing route code:
+
+- state machine of navigation and authentication transitions;
+- ordered action plan for each target and shared template;
+- selector tiers with frame paths and fallback order;
+- observable success predicate for login and for any post-login objective;
+- challenge census with families, host scopes, solver candidates, verdict
+  semantics, attempt caps, refresh/retry policy;
+- identity/isolation requirements per account;
+- egress requirements per target and bypass hosts;
+- timing, wait, mouse, typing, and scroll profiles derived from telemetry;
+- extension requirements and configuration;
+- risk indicators, unknowns, and capability gaps;
+- evidence and delivery contract.
+
+Do not fill unknowns with assumptions. Resolve them with additional UC-2-MCP
+probes or record the exact missing capability.
+
+## Phase 3 - Capability audit
+
+Derive executable runtime configuration for every distinct target/template:
+
+- **Fingerprinting:** per-profile device fingerprint policy, launch flags,
+  WebGL/canvas/audio patch policy, stealth timing before vs after challenge,
+  host exclusions, headless vs headful decision.
+- **Isolation:** unique profile/session/fingerprint/egress lease per account
+  attempt, cleanup, concurrency, stale-session recovery.
+- **Residential proxy egress:** datacenter vs residential/mobile requirement,
+  static vs rotating binding, ASN validation, bypass list, relaunch on
+  rotation, cooldown on blocks.
+- **CAPTCHA handling:** challenge families, solver capability match from
+  `mcp_uc_list_solvers`, solver priority/order, required secret references,
+  success signals, failure codes, retry/refresh policy.
+- **Stealth features:** navigator/WebGL/canvas/audio patches, host exclusions,
+  post-challenge application, tab pruning, foreground behavior.
+- **Human interaction profile:** Bezier cursor path, Langevin micro-tremor,
+  Gaussian WPM typing range, fBm scrolling, pre-click/typing pauses, per-step
+  timings and timeouts.
+- **Chrome extensions:** required solver/capture extensions, host scopes,
+  storage configuration, popup-driven configuration requirements, extension
+  loading through `mcp_uc_browser_launch`, missing extension dependencies.
+- **Unseen captcha / reinforcement-learning need:** unknown or unsupported
+  family, missing verdict semantics, insufficient solver coverage, or
+  candidate strategy changes that require the learning loop.
+
+If the audit finds a new/unsupported challenge, invoke the challenge-forging
+and captcha-extension-forging skills; if it finds interaction or solver
+strategy uncertainty, invoke the reinforcement-learning skill. Do not proceed
+with a guessed solver.
+
+## Phase 4 - Develop the route from A to Z
+
+Implement the complete route using the project's existing architecture and
+conventions:
+
+1. **Route definition:** target batch model, per-target spec, shared template
+   and overrides, entry URLs, steps, selector tiers, waits, challenge policy,
+   success predicates, post-login objective, evidence/delivery contract,
+   failure taxonomy.
+2. **Runtime implementation:** isolated identity/egress acquisition, browser
+   launch, navigation, human-shaped interaction, challenge orchestration,
+   post-login navigation, evidence capture, report writing, cleanup. Prefer
+   Rust for the runtime, queue, state store, and CLI. Use complete error
+   handling and retries; never simplify.
+3. **Chrome extensions:** verify/install/configure existing extensions; if a
+   new solver extension is required, implement it through the extension-forging
+   skill and register it in the existing solver catalog.
+4. **Credential handling:** read credentials only from configured secret
+   sources; keep references in queue/report records; never embed secrets in
+   code, logs, screenshots, or evidence.
+5. **State and persistence:** durable queue/attempt model when running bulk or
+   continuously; per-attempt reports, evidence paths, telemetry, and delivery
+   status; stale-claim recovery and idempotent writes.
+6. **Worker/service packaging:** entrypoint, configuration, environment
+   contract, service/worker supervision, heartbeat/watchdog, graceful shutdown,
+   cleanup hooks, backups, and deployment instructions when the route runs as
+   a service.
+7. **Documentation:** update the project's README, deployment guide, layout,
+   configuration table, limitations, and tests for every added file, flag,
+   environment variable, or behavior.
+
+When implementing native helpers, CLIs, or services, prefer Rust and use
+current maintained crates; research dependencies through Context7 and live web
+search before choosing versions. For GUI components, choose a maintained Rust
+GUI framework appropriate to the task. For Chrome extension code, use current
+Manifest V3 patterns verified through Context7 and live Chrome documentation.
+
+## Phase 5 - Verification and repair
+
+For every target/account in the batch:
+
+1. Run a canary through the real UC-2-MCP tools with a fresh isolated profile.
+2. Capture the post-login predicate, `mcp_uc_screenshot`,
+   `mcp_uc_capture_page_evidence`, and `mcp_uc_export_telemetry`.
+3. Classify every failure as selector drift, flow drift, challenge failure,
+   unsupported challenge, credential rejection, egress/risk block, post-login
+   predicate mismatch, timeout, or upstream outage.
+4. Apply the smallest route/runtime fix for the classified failure; never
+   weaken the route to hide a credential rejection.
+5. Re-run the canary and a shared-template regression check.
+6. Repeat until every target is terminal: passed, credential-rejected with
+   evidence, unsupported with capability gap, or blocked by a specific external
+   dependency.
+
+A single passing target never stands in for the rest of the batch. Every
+target must have its own canary proof or explicit classified outcome.
+
+## Phase 6 - Evidence, delivery, and deployment
+
+- Write a structured route report per target: target, route version, runtime
+  profile, attempts, outcome, failure class, evidence paths, telemetry path,
+  duration, delivery status.
+- Deliver success evidence and final-failure alerts according to the configured
+  destination policy; verify landing and pin state; block forbidden chats.
+- If bulk or continuous operation is requested, deploy through the durable
+  queue/scheduler with heartbeat, retries, cooldowns, cleanup, and recovery.
+- Verify service health, queue state, logs, evidence retention, and delivery
+  status before declaring completion.
+- Close all sessions, remove temporary profiles, and confirm no secrets exist
+  in reports, logs, or committed files.
+
+## Failure taxonomy and recovery
+
+| Class | Required response |
+| :--- | :--- |
+| Selector missing or wrong node | Re-capture evidence/accessibility tree; update selector tiers/frame path; canary. |
+| Flow/redirect/modal change | Update route state machine and waits; canary; check shared templates. |
+| Challenge unsupported or failing | Capture full evidence; forge solver/extension; register it; retry within cap. |
+| Credential rejected after challenge cleared | Mark credential rejected; do not change route or rotate identity to retry it. |
+| Egress/ASN/risk block | Apply cooldown and fresh identity/egress policy; do not hammer. |
+| Post-login objective missing | Re-map authenticated navigation; update predicate or objective path. |
+| Timeout or worker crash | Close/clean session; backoff; retry as infrastructure failure without consuming credential attempt. |
+| Missing dependency or extension | Record exact dependency; research/install via current docs; do not fake a solve. |
+| Upstream outage | Backoff and report; do not rewrite route logic. |
+
+## Completion criteria
+
+The route is complete only when all of the following are true:
+
+- every phase above has been executed, not just planned;
+- every target in the batch has a terminal status with evidence;
+- every route step uses real UC-2-MCP tools and real observed data;
+- all challenge, identity, egress, extension, timing, and post-login
+  requirements are implemented;
+- tests/canaries pass or failures are explicitly classified with blockers;
+- code is production-ready, modular, complete, and documented;
+- no mocks, fake data, placeholders, TODO markers, or simplified logic exist;
+- all sessions/profiles are cleaned and no secrets leaked;
+- documentation and deployment artifacts match the implementation.
+
+## Interop
+
+This skill orchestrates the sibling skills: capability audit, challenge forge,
+self-healing route, identity/egress lattice, capture learning loop, objective
+navigator, bulk scheduler, evidence delivery, credential intake, full REA
+capture, reinforcement learning, and captcha extension forge. Use their full
+procedures; do not shortcut them.

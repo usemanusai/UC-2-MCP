@@ -393,8 +393,12 @@ and works with any AI coding agent that can read a skill folder and call the
 | `autonomous-bulk-scheduler` | Run a durable queue with leases, retries, cooldowns, heartbeats, and crash recovery. |
 | `autonomous-evidence-delivery` | Deliver success evidence and failure alerts to approved destinations and verify landing/pins. |
 | `autonomous-credential-intake` | Discover, normalize, deduplicate, validate, and quarantine credentials from configured sources. |
+| `autonomous-full-login-route` | Run the complete A-Z route pipeline from intake through mapping, audit, implementation, verification, delivery, and deployment. |
+| `autonomous-rea-full-capture` | Export the full live REA capture bundle, including authenticated routes, snapshots, selectors, screenshots, accessibility, and telemetry. |
+| `autonomous-reinforcement-learning` | Turn real captures into a provenance-tagged corpus and mathematically evaluate/adapt challenge and route policies with replay, canary, and rollback. |
+| `autonomous-captcha-extension-forge` | Build a complete Manifest V3 CAPTCHA solver extension, verify it live, package it, and register it in the solver catalog. |
 
-The ten skills are also bundled as a plugin-ready folder at
+The fourteen skills are also bundled as a plugin-ready folder at
 `plugins/uc-autonomous-login/` (`plugin.json`, `README.md`, and synchronized
 `skills/<name>/SKILL.md` copies). Copy individual folders from `skills/` into
 `.agents/skills/` (or another agent skills directory), or add the plugin folder

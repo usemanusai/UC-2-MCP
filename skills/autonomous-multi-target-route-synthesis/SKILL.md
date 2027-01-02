@@ -1,6 +1,6 @@
 ---
 name: autonomous-multi-target-route-synthesis
-description: "Use this skill whenever the task is to create or generate a complete UC-2-MCP login route from scratch for one target or a batch/list of targets (domains, URLs, CSV rows, or target+credential pairs). It maps every target, audits requirements, synthesizes executable route code, runs canaries, and repairs the route from live evidence with no human review between steps. Trigger for 'build/generate/create a login route', 'full login route', multi-site route generation, or first-time route setup; do not use for repairing a previously working route (use autonomous-self-healing-route) or for auditing requirements alone (use autonomous-capability-audit)."
+description: "Use this skill whenever the task is to create or generate a complete UC-2-MCP login route from scratch for one target or a batch/list of targets (domains, URLs, CSV rows, or target+credential pairs). It maps every target, audits requirements, synthesizes executable route code, runs canaries, and repairs the route from live evidence with no human review between steps. Trigger for 'build/generate/create a login route', 'full login route', multi-site route generation, or first-time route setup; do not use for repairing a previously working route (use autonomous-self-healing-route) or for auditing requirements alone (use autonomous-capability-audit) This is the route-synthesis engine; when the user asks for the complete user-facing full login route pipeline including intake, mapping, audit, implementation, verification, delivery, and deployment, use autonomous-full-login-route instead."
 metadata:
   mcps: uc
 ---
@@ -18,6 +18,14 @@ timing, stealth, proxy, extension, captcha, or retry settings that UC-2-MCP
 can observe and decide. Stop only for genuinely missing external inputs:
 targets that cannot be discovered anywhere, credentials the caller must
 supply, missing authorization, or an irreversible action requiring approval.
+
+## Full-execution contract
+
+- Execute every phase and sub-phase of this skill; do not finalize with partial work, unfinished checks, or unclassified outcomes.
+- Use real tool calls, real targets, real evidence, and real results. Never use mocks, fake data, dummy values, simulations, demo modes, placeholders, TODO markers, or simplified logic.
+- When implementing code, write complete modular typed production code with full error handling, retries, validation, persistence, and tests. Prefer Rust for backend, CLI, state, and native helpers; research dependencies and browser-extension APIs through Context7 and live web search before implementation; use maintained Rust GUI frameworks for GUI work and custom free ports after checking availability.
+- Update project documentation wherever behavior, configuration, layout, or tests change.
+- Work only on authorized targets; redact secrets; close every session and clean profiles.
 
 ## Non-negotiable rules
 

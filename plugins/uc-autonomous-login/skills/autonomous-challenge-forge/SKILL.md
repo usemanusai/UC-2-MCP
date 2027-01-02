@@ -1,6 +1,6 @@
 ---
 name: autonomous-challenge-forge
-description: "Use this skill whenever UC-2-MCP hits an unseen, unsupported, or repeatedly failing CAPTCHA/challenge during an authorized login automation: resolve_challenge returns unresolved, a widget/slider/verdict code keeps failing, a new challenge family appears, or the solver registry lacks coverage. Trigger for 'new captcha', 'solve_challenge fails', 'forge/adapt/register a solver', 'F-code/risk-block/verdict failure', or challenge replay/learning. It captures full evidence, classifies the family, builds or adapts a solver, replays and registers it, and keeps refresh/retry fallback; do not use it for ordinary route building, selector drift, or credential rejection after a challenge was cleared."
+description: "Use this skill whenever UC-2-MCP hits an unseen, unsupported, or repeatedly failing CAPTCHA/challenge during an authorized login automation: resolve_challenge returns unresolved, a widget/slider/verdict code keeps failing, a new challenge family appears, or the solver registry lacks coverage. Trigger for 'new captcha', 'solve_challenge fails', 'forge/adapt/register a solver', 'F-code/risk-block/verdict failure', or challenge replay/learning. It captures full evidence, classifies the family, builds or adapts a solver, replays and registers it, and keeps refresh/retry fallback; do not use it for ordinary route building, selector drift, or credential rejection after a challenge was cleared When the solution requires building and catalog-registering a new Google Chrome extension solver, use autonomous-captcha-extension-forge."
 metadata:
   mcps: uc
 ---
@@ -15,6 +15,14 @@ agents: no human decides the challenge type or writes the first solver by hand.
 Work only on authorized targets. Never claim a challenge is solved when the
 page or token state does not prove it. Never print solver secrets or session
 cookies.
+
+## Full-execution contract
+
+- Execute every phase and sub-phase of this skill; do not finalize with partial work, unfinished checks, or unclassified outcomes.
+- Use real tool calls, real targets, real evidence, and real results. Never use mocks, fake data, dummy values, simulations, demo modes, placeholders, TODO markers, or simplified logic.
+- When implementing code, write complete modular typed production code with full error handling, retries, validation, persistence, and tests. Prefer Rust for backend, CLI, state, and native helpers; research dependencies and browser-extension APIs through Context7 and live web search before implementation; use maintained Rust GUI frameworks for GUI work and custom free ports after checking availability.
+- Update project documentation wherever behavior, configuration, layout, or tests change.
+- Work only on authorized targets; redact secrets; close every session and clean profiles.
 
 ## Inputs
 

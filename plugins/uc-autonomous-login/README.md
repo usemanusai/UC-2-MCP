@@ -1,10 +1,10 @@
 # UC autonomous login skills bundle
 
-A plugin-ready bundle of ten agent-agnostic skills for building, running, and
-repairing automated login routes with the UC-2-MCP server. Each skill is a
-closed-loop procedure that uses UC-2-MCP tools as actuators and live evidence
-as feedback, so an AI coding agent can operate without human review between
-steps.
+A plugin-ready bundle of fourteen agent-agnostic skills for building, running,
+repairing, and learning from automated login routes with the UC-2-MCP server.
+Each skill is a closed-loop procedure that uses UC-2-MCP tools as actuators and
+live evidence as feedback, so an AI coding agent can operate without human
+review between steps.
 
 ## Skills
 
@@ -20,12 +20,16 @@ steps.
 | `autonomous-bulk-scheduler` | Run a durable, self-recovering queue with leases, retries, cooldowns, and watchdogs. |
 | `autonomous-evidence-delivery` | Deliver success evidence and failure alerts to approved destinations and verify landing/pins. |
 | `autonomous-credential-intake` | Discover, normalize, deduplicate, validate, and quarantine credentials from configured sources. |
+| `autonomous-full-login-route` | Run the complete A-Z route pipeline from intake through mapping, audit, implementation, verification, delivery, and deployment. |
+| `autonomous-rea-full-capture` | Export the full live REA capture bundle, including authenticated routes, snapshots, selectors, screenshots, accessibility, and telemetry. |
+| `autonomous-reinforcement-learning` | Turn real captures into a provenance-tagged corpus and mathematically evaluate/adapt challenge and route policies with replay, canary, and rollback. |
+| `autonomous-captcha-extension-forge` | Build a complete Manifest V3 CAPTCHA solver extension, verify it live, package it, and register it in the solver catalog. |
 
 ## Use with any AI coding agent
 
 The canonical skill files live at `skills/<name>/SKILL.md` in the repository
-root. This bundle contains synchronized copies under `skills/` so the folder
-can be installed as one plugin.
+root. This bundle contains synchronized copies of all fourteen skills under
+`skills/` so the folder can be installed as one plugin.
 
 - **Repository/agent skills:** copy the folders from `skills/` into
   `.agents/skills/` (or your agent's skills directory), or point the agent at
@@ -33,7 +37,7 @@ can be installed as one plugin.
 - **Capy plugin:** add this repository as a plugin using the folder
   `plugins/uc-autonomous-login` (Settings → MCP & plugins → Add your own →
   GitHub repository, or `tools.plugin.save` on the folder). The manifest
-  `plugin.json` exposes the ten skills under the plugin's Skills list.
+  `plugin.json` exposes the fourteen skills under the plugin's Skills list.
 - **ARTEX/other skill runners:** copy the desired `skills/<name>/` folders
   into the runner's skills directory; every skill declares `mcps: uc` under
   `metadata` and names the exact UC-2-MCP tools it uses.
@@ -42,15 +46,20 @@ can be installed as one plugin.
 
 The skills compose in loops:
 
-1. `autonomous-credential-intake` feeds the queue.
+1. `autonomous-credential-intake` feeds the queue; `autonomous-full-login-route`
+   runs the complete intake-to-deployment pipeline when a user asks for a full
+   route from scratch.
 2. `autonomous-multi-target-route-synthesis` maps targets and calls
-   `autonomous-capability-audit`, `autonomous-challenge-forge`, and
+   `autonomous-capability-audit`, `autonomous-challenge-forge`,
+   `autonomous-captcha-extension-forge`, and
    `autonomous-identity-egress-lattice`.
 3. `autonomous-bulk-scheduler` runs the route at scale, using
    `autonomous-self-healing-route` and `autonomous-objective-navigator` on
    outcomes.
-4. `autonomous-capture-learning-loop` learns from evidence and feeds validated
-   improvements back.
+4. `autonomous-rea-full-capture` exports complete live navigation and
+   authenticated-page captures; `autonomous-reinforcement-learning` and
+   `autonomous-capture-learning-loop` learn from real evidence and feed
+   validated improvements back.
 5. `autonomous-evidence-delivery` sends verified results/alerts to approved
    destinations.
 
@@ -63,5 +72,5 @@ a skill, refresh this bundle with:
 scripts/sync-autonomous-login-bundle.sh
 ```
 
-The script copies the ten `SKILL.md` files into this plugin folder and keeps
-the manifest version unchanged unless edited.
+The script copies the fourteen `SKILL.md` files into this plugin folder and
+keeps the manifest version unchanged unless edited.

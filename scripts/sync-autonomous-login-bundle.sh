@@ -16,6 +16,10 @@ skills=(
   autonomous-bulk-scheduler
   autonomous-evidence-delivery
   autonomous-credential-intake
+  autonomous-full-login-route
+  autonomous-rea-full-capture
+  autonomous-reinforcement-learning
+  autonomous-captcha-extension-forge
 )
 
 for skill in "${skills[@]}"; do
