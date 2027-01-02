@@ -68,6 +68,7 @@ and live verification with zero unresolved errors, and is discoverable through
 
 | Tool | Forge role |
 | :--- | :--- |
+| `mcp_uc_autonomous_captcha_extension_forge` | Develop the complete Manifest V3 extension for the family: manifest, solver engine, content script, background service worker, popup, PNG icons, README, pinned zip (`dist/<slug>-<version>.zip`), and the validated `record.json` (optionally merged into a registry `index.json`). |
 | `mcp_uc_list_solvers` | Inspect catalog records, capabilities, host scopes, secret fields, priority, and whether the new family is uncovered. |
 | `mcp_uc_seed_session` | Prepare isolated profiles and install/unpack extension packages. |
 | `mcp_uc_list_sessions` | Verify sessions/profiles and detect leaks. |
@@ -155,20 +156,31 @@ Design the complete extension before implementation:
 
 ## Phase 3 - Implement the extension from scratch
 
-Create a modular extension folder with complete files and no placeholders:
+Start from `mcp_uc_autonomous_captcha_extension_forge`: pass the observed
+family (`captcha_kind`, or `auto` for the general extension that claims every
+routed family), the kebab-case `slug`, `host_patterns` for the observed
+challenge hosts, `selectors` overrides where the widget DOM differs from the
+family defaults, and `vision_provider`/`vision_model`/`vision_base_url` when
+recognition needs them. One call writes the complete package and returns the
+generated files, the manifest, the packaged archive hash, the registry record,
+and its validation result:
 
-- `manifest.json` with valid Manifest V3 keys and exact file paths;
-- `background/` service worker modules;
-- `content/` isolated-world modules for detection, geometry, solver, verify,
-  status, and messaging;
-- `injected/` MAIN-world modules only where page-context hooks are required;
-- `popup/` configuration and status UI;
-- `shared/` shared constants, schemas, validators, and message types;
-- `icons/` required icon sizes;
-- `tests/` unit/replay tests using real captured challenge fixtures and real
-  solver inputs;
-- `README.md` documenting behavior, permissions, storage keys, host scope,
-  build/package steps, and catalog record.
+- `manifest.json` - Manifest V3, scoped `host_permissions`, `storage`;
+- `src/solver.js` - shared solver engine (detect, click, grid, text, slider,
+  points, rotate, audio);
+- `src/content.js` - content script for every frame;
+- `src/background.js` - service worker: settings, BYOK vision/transcription
+  bridge, solve statistics;
+- `src/popup.html`, `src/popup.css`, `src/popup.js` - operator popup;
+- `icons/icon{16,48,128}.png`;
+- `README.md`, `forge.json`, `record.json`, and `dist/<slug>-<version>.zip`
+  with its SHA-256.
+
+The forge never writes an API key: recognition steps call the operator's BYOK
+vision provider configured in the extension popup. When the generated solver
+does not yet handle an observed quirk, extend `src/solver.js`/`src/content.js`
+and the injected `FORGE_DEFAULTS.selectors`, then forge again or edit the
+files. Never ship placeholders, stubs, or simplified logic.
 
 Implement complete solver logic for the observed family:
 
@@ -222,11 +234,16 @@ Implement complete solver logic for the observed family:
 
 ## Phase 5 - Package and version
 
-1. Set the final version and update manifest/README/catalog metadata.
+1. Set the final version and update manifest/README/catalog metadata; forge
+   again with the final `version` so the archive name, manifest, record, and
+   README stay in sync.
 2. Produce the packaged artifact required by the catalog source type:
    - local unpacked directory with complete files; or
-   - hosted zip/crx archive with deterministic contents and version.
-3. Compute the lowercase hex SHA-256 and exact byte size of the packaged
+   - hosted zip/crx archive with deterministic contents and version - the
+     forge writes `dist/<slug>-<version>.zip` when `package` is true
+     (default).
+3. Read the lowercase hex SHA-256 and exact byte size from the forge result
+   (`package.sha256`, `package.size_bytes`) or recompute them from the final
    artifact.
 4. Verify the archive unpacks to a valid Manifest V3 extension and loads in
    Chrome through `mcp_uc_browser_launch`/`mcp_uc_seed_session`.
@@ -239,7 +256,10 @@ Register the extension through the catalog mechanism that matches its source:
 
 ### External solver registry
 
-Add a `RegistryExtension` record to the index consumed by UC-2:
+`record.json` written by the forge is already a validated `RegistryExtension`
+record at the next free priority slot; copy it into the registry
+(`registry/extensions/<slug>.json`), or pass `registry_index` to the forge to
+merge it into an `index.json` in place. The record fields are:
 
 - `slug`: stable unique slug;
 - `name`: extension display name;
@@ -312,8 +332,10 @@ The extension forge is complete only when:
 
 - current Manifest V3 documentation and dependencies were researched through
   Context7 and live web search;
-- the extension is fully implemented with modular files and no placeholders,
-  mocks, fake data, or simplified logic;
+- the extension was forged with `mcp_uc_autonomous_captcha_extension_forge`
+  (or extended from its output), is fully implemented with modular files and
+  no placeholders, mocks, fake data, or simplified logic, and its
+  `record.json` validates against the registry rules;
 - it loads in real Chrome through UC-2-MCP and solves the real authorized
   challenge with proven success signals;
 - real replay tests and live canary pass with no unresolved errors;

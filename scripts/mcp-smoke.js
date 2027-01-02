@@ -119,7 +119,7 @@ function check(name, condition, detail) {
   const list = await send("tools/list", {});
   const tools = list.result.tools;
   check("tools/list returns tools", Array.isArray(tools) && tools.length > 0);
-  check("sixteen tools are registered", tools.length === 16, `got ${tools.length}`);
+  check("seventeen tools are registered", tools.length === 17, `got ${tools.length}`);
 
   const expected = [
     "mcp_uc_browser_launch",
@@ -138,6 +138,7 @@ function check(name, condition, detail) {
     "mcp_uc_screenshot",
     "mcp_uc_browser_close",
     "mcp_uc_list_sessions",
+    "mcp_uc_autonomous_captcha_extension_forge",
   ];
   const names = tools.map((tool) => tool.name);
   for (const name of expected) {
@@ -196,6 +197,23 @@ function check(name, condition, detail) {
     JSON.stringify(interactSchema.properties.action.enum) ===
       JSON.stringify(["click", "type", "scroll"]),
     JSON.stringify(interactSchema.properties.action.enum)
+  );
+
+  const forgeSchema = tools.find(
+    (tool) => tool.name === "mcp_uc_autonomous_captcha_extension_forge"
+  ).inputSchema;
+  check(
+    "forge schema requires captcha_kind and slug",
+    Array.isArray(forgeSchema.required) &&
+      forgeSchema.required.includes("captcha_kind") &&
+      forgeSchema.required.includes("slug"),
+    JSON.stringify(forgeSchema.required)
+  );
+  check(
+    "forge schema packages and auto-solves by default",
+    forgeSchema.properties.package && forgeSchema.properties.package.default === true &&
+      forgeSchema.properties.auto_solve && forgeSchema.properties.auto_solve.default === true,
+    JSON.stringify([forgeSchema.properties.package, forgeSchema.properties.auto_solve])
   );
 
   const evidenceSchema = tools.find(

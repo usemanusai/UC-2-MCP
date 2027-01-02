@@ -7,6 +7,9 @@
 //!
 //! The crate is a façade: every tool delegates to an existing UC-2 crate and
 //! adds only the MCP surface (typed schemas, session lifetime, telemetry).
+//! The extension forge is the one tool that writes new solver code: it reads
+//! the catalogue and validates its record through `uc-env`'s registry rules
+//! and emits a standalone Manifest V3 extension package.
 
 pub mod config;
 pub mod display;
@@ -32,7 +35,7 @@ pub use telemetry::{ExportFormat, ExportReport, TelemetryStore, ToolCallRecord};
 ///
 /// Kept next to the handlers so ARTEX's anti-polling configuration can be
 /// generated from the same list the server advertises.
-pub const TOOL_NAMES: [&str; 16] = [
+pub const TOOL_NAMES: [&str; 17] = [
     "mcp_uc_browser_launch",
     "mcp_uc_browser_stealth",
     "mcp_uc_locate_element",
@@ -49,6 +52,7 @@ pub const TOOL_NAMES: [&str; 16] = [
     "mcp_uc_screenshot",
     "mcp_uc_browser_close",
     "mcp_uc_list_sessions",
+    "mcp_uc_autonomous_captcha_extension_forge",
 ];
 
 #[cfg(test)]

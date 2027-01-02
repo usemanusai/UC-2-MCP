@@ -3083,6 +3083,7 @@ dependencies = [
  "uc-kernel",
  "uc-personas",
  "uc-reporting",
+ "zip",
 ]
 
 [[package]]

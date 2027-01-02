@@ -8,6 +8,7 @@
 pub mod browser;
 pub mod challenge;
 pub mod evidence;
+pub mod extension_forge;
 pub mod interact;
 pub mod locate;
 pub mod network;

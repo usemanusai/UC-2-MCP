@@ -266,6 +266,21 @@ host added while the task is running may still be denied for the first few
 seconds. A registry that cannot be reached is reported in the answer and the
 built-in catalogue is used instead.
 
+An uncovered family is turned into a solver extension with
+`mcp_uc_autonomous_captcha_extension_forge`: `captcha_kind` names the puzzle
+kind (or `auto` for the general extension that claims every routed family) and
+`slug` names the folder and archive; the tool writes a complete Manifest V3
+package (`manifest.json`, `src/solver.js`, `src/content.js`,
+`src/background.js`, the popup, PNG icons and README), zips it under
+`dist/<slug>-<version>.zip` with the SHA-256 pinned in the result and
+`record.json`, and validates that registry record with the registry's own rules
+at the next free priority slot. Pass `registry_index` to merge the record into
+an `index.json`; `mcp_uc_list_solvers` then reports the family as covered.
+Recognition families use the operator's BYOK vision provider set in the
+extension popup - the forge never writes an API key - and the generated folder
+loads through `mcp_uc_browser_launch`'s `extension_dirs` or
+`mcp_uc_seed_session`'s `solver_slugs`.
+
 The CAPTCHA widgets themselves load from their own origins, which need the same
 treatment when a task is scoped to one site:
 

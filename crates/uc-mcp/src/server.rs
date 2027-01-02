@@ -16,6 +16,7 @@ use crate::error::ToolResult;
 use crate::state::ServerState;
 use crate::tools::challenge::{self, ResolveChallengeArgs};
 use crate::tools::evidence::{self, CapturePageEvidenceArgs};
+use crate::tools::extension_forge::{self, ForgeCaptchaExtensionArgs};
 use crate::tools::interact::{self, InteractHumanArgs};
 use crate::tools::locate::{self, AccessibilityTreeArgs, LocateElementArgs};
 use crate::tools::network::{self, CaptureNetworkArgs};
@@ -250,7 +251,7 @@ impl UcMcpServer {
 
     #[tool(
         name = "mcp_uc_list_solvers",
-        description = "Lists the eight-entry UC-2 solver catalogue (six Chrome Web Store packages plus the local REA capture suite and the local inpainting slider solver) with CAPTCHA capabilities, host scopes, priority, and required credentials. Merges the external uc-solver-registry index over the built-in records once per process and reports the registry state."
+        description = "Lists the ten-entry UC-2 solver catalogue (eight Chrome Web Store packages plus the local REA capture suite and the local inpainting slider solver) with CAPTCHA capabilities, host scopes, priority, and required credentials. Merges the external uc-solver-registry index over the built-in records once per process and reports the registry state."
     )]
     async fn list_solvers(
         &self,
@@ -260,6 +261,22 @@ impl UcMcpServer {
             "mcp_uc_list_solvers",
             None,
             solvers::list_solvers(&self.state, args),
+        )
+        .await
+    }
+
+    #[tool(
+        name = "mcp_uc_autonomous_captcha_extension_forge",
+        description = "The autonomous-captcha-extension-forge capability: develops a complete Manifest V3 Google Chrome extension solver for an uncovered CAPTCHA family. Give it the family (captcha_kind: a uc-captcha kind such as image_grid, image_text, numeric, slider, rotate, image_point, recaptcha_v2, hcaptcha or turnstile, or `auto` for the general extension that covers every routed family), a kebab-case slug, optional host patterns and selector overrides; it generates the manifest, the solver engine, the content script, the background service worker, the popup, valid PNG icons and the README, zips the package with a pinned sha256, writes a uc-solver-registry record validated with the registry's own rules (priority taken from the next free rotation slot) and can merge that record into a registry index.json. Recognition steps use the operator's BYOK vision provider, set in the extension popup; the forge never writes an API key."
+    )]
+    async fn autonomous_captcha_extension_forge(
+        &self,
+        Parameters(args): Parameters<ForgeCaptchaExtensionArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.dispatch(
+            extension_forge::TOOL_NAME,
+            None,
+            extension_forge::forge_captcha_extension(&self.state, args),
         )
         .await
     }
