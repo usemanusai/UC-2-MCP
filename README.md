@@ -70,17 +70,17 @@ Real captures from the container image driving the [test lab](https://uc-test.ze
 
 `mcp_uc_interact_human` types with Gaussian inter-key timing and submits; the lab sets a session cookie and redirects to the protected page. On `/turnstile-real` the same human-like click lands on the real Turnstile site key's checkbox through a residential egress, the widget issues a token, and Verify posts it to Cloudflare's siteverify, which answers success.
 
-| Cloudflare managed challenge | reCAPTCHA v2 |
+| Cloudflare managed challenge | reCAPTCHA v2 image grid, solved by the extension |
 | :---: | :---: |
-| ![Managed challenge cleared](docs/assets/challenge.gif) | ![reCAPTCHA v2 checkbox cleared](docs/assets/recaptcha.gif) |
+| ![Managed challenge cleared](docs/assets/challenge.gif) | ![The reCAPTCHA v2 image grid being solved: select all squares with stairs](docs/assets/recaptcha.gif) |
 
-`/challenge` sits behind a real Cloudflare WAF managed challenge: `mcp_uc_resolve_challenge` clears the interstitial through a residential egress and the origin's page loads. On `/recaptcha` the checkbox is clicked with a Bézier cursor path and the token is read back from the page.
+`/challenge` sits behind a real Cloudflare WAF managed challenge: `mcp_uc_resolve_challenge` clears the interstitial through a residential egress and the origin's page loads. On the lab's `/recaptcha` (the always-pass test key, checkbox only) the checkbox is clicked with a Bézier cursor path and the token is read back from the page. The clip above is a real image-grid challenge: `mcp_uc_resolve_challenge` with `captcha_kind: "recaptcha"` (`resolution: "auto"`) picks the `raptor-recaptcha` extension, which opens the grid, clicks the squares and writes the token - `token_present: true` is read from the page - against Google's reCAPTCHA v2 demo page.
 
 | hCaptcha | Text CAPTCHA, read on the CPU |
 | :---: | :---: |
 | ![hCaptcha checkbox cleared](docs/assets/hcaptcha.gif) | ![Text CAPTCHA read by the local OCR tier](docs/assets/text-captcha.gif) |
 
-The text CAPTCHA never leaves the machine: the local OCR tier captures the image, runs an eleven-judge panel over it, confirms the reading with a second panel of different renderings, types the answer and submits. The hCaptcha checkbox is the same human-like click. Both pages also solve themselves for a visitor: the text CAPTCHA page asks the worker for the answer it issued, types it and submits, and the hCaptcha page requests its token through hCaptcha's JavaScript API.
+The text CAPTCHA never leaves the machine: the local OCR tier captures the image, runs an eleven-judge panel over it, confirms the reading with a second panel of different renderings, types the answer and submits. On the lab's `/hcaptcha` page (the always-pass test key) the hCaptcha checkbox is the same human-like click. A real hCaptcha image grid is solved by the `nonecap-hcaptcha` extension (`captcha_kind: "hcaptcha"`, `resolution: "auto"`), which clicks the tiles until the token appears. Both pages also solve themselves for a visitor: the text CAPTCHA page asks the worker for the answer it issued, types it and submits, and the hCaptcha page requests its token through hCaptcha's JavaScript API.
 
 | Inpainting slider, solved in the page | Slider verified |
 | :---: | :---: |
@@ -156,7 +156,10 @@ clicks the tiles round after round and writes the token, and the server waits
 for the token on the page (the `auto` and `extension` resolutions both pick the
 catalogue solver by capability). Those solves can take minutes, so
 `extension_timeout_secs` defaults to 240 for reCAPTCHA and hCaptcha and 45 for
-the other families. A different unpacked reCAPTCHA or hCaptcha extension can
+the other families. NoneCap's free tier registers once per network per day, so
+from a shared egress the extension can report that the free solves for that
+network were already claimed; an operator key or a different hCaptcha solver
+covers that case. A different unpacked reCAPTCHA or hCaptcha extension can
 still be passed in `solver_dirs`; it is driven as an operator-supplied solver
 (`"operator_supplied": true`, `"solver": null`) so the result never claims a
 catalogue solver did the work. Site-specific login autofill is the only family
