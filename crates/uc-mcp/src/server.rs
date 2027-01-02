@@ -250,7 +250,7 @@ impl UcMcpServer {
 
     #[tool(
         name = "mcp_uc_list_solvers",
-        description = "Lists the seven-entry UC-2 solver catalogue (six Chrome Web Store packages plus the REA capture suite) with CAPTCHA capabilities, host scopes, priority, and required credentials."
+        description = "Lists the eight-entry UC-2 solver catalogue (six Chrome Web Store packages plus the local REA capture suite and the local inpainting slider solver) with CAPTCHA capabilities, host scopes, priority, and required credentials. Merges the external uc-solver-registry index over the built-in records once per process and reports the registry state."
     )]
     async fn list_solvers(
         &self,
