@@ -306,6 +306,32 @@ challenges, Turnstile, or reCAPTCHA v3 - those show no puzzle, so there is
 nothing to classify and the skill says so instead of burning attempts. The
 blocker there is the egress ASN, which is the subject of the section above.
 
+### Autonomous login skill bundle
+
+`skills/` also ships ten agent-agnostic `SKILL.md` workflows for building,
+running, and repairing full login routes with the UC-2-MCP tools:
+`autonomous-multi-target-route-synthesis`, `autonomous-capability-audit`,
+`autonomous-challenge-forge`, `autonomous-self-healing-route`,
+`autonomous-identity-egress-lattice`, `autonomous-capture-learning-loop`,
+`autonomous-objective-navigator`, `autonomous-bulk-scheduler`,
+`autonomous-evidence-delivery`, and `autonomous-credential-intake`.
+
+Each skill names the exact `mcp_uc_*` tools it uses, treats one target or a
+batch/list of targets as input, and runs as a closed loop with live evidence
+as feedback. Copy one or more folders into the runner's skills directory:
+
+```sh
+cp -r skills/autonomous-multi-target-route-synthesis /opt/artex/skills/
+# or install the whole set
+cp -r skills/autonomous-* /opt/artex/skills/
+```
+
+The same ten files are bundled as a plugin-ready folder at
+`plugins/uc-autonomous-login/` (`plugin.json` plus synchronized
+`skills/<name>/SKILL.md` copies). The canonical files are under `skills/`;
+refresh the bundle after edits with
+`scripts/sync-autonomous-login-bundle.sh`.
+
 ### hCaptcha and reCAPTCHA
 
 No extension in the UC-2 catalogue declares the hCaptcha or reCAPTCHA

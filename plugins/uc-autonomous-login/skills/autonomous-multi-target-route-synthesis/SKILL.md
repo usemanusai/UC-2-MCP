@@ -1,0 +1,260 @@
+---
+name: autonomous-multi-target-route-synthesis
+description: "Use when asked to build, generate, or repair a complete automated login route with UC-2-MCP for one target, a list of domains or URLs, or target+credential batches. Autonomously maps each target, audits requirements, synthesizes and tests the route, and iterates from evidence with no human review between steps."
+mcps: uc
+---
+
+# Autonomous multi-target route synthesis
+
+Build a complete, verified login route for **one or many targets** using the
+UC-2-MCP server. The skill is a closed control loop: normalize targets → map
+each target → derive requirements → synthesize the route → run a canary →
+read the evidence → repair the route → repeat until every target in the batch
+passes or reaches a classified, non-retryable blocker.
+
+This is an autonomous agent procedure. Do not ask a human to choose selectors,
+timing, stealth, proxy, extension, captcha, or retry settings that UC-2-MCP
+can observe and decide. Stop only for genuinely missing external inputs:
+targets that cannot be discovered anywhere, credentials the caller must
+supply, missing authorization, or an irreversible action requiring approval.
+
+## Non-negotiable rules
+
+- Work only on targets the caller is authorized to automate.
+- Treat one target, a comma/newline list, a CSV column, or a
+  `target:username:password` batch as the same input shape: a **set** of
+  target entries. Never assume a single domain.
+- Never reuse a browser profile, session, fingerprint, or egress binding
+  across different accounts.
+- Never print, log, caption, or commit passwords, session cookies, bearer
+  tokens, or full credential lines. Redact before writing evidence.
+- Verify with real tool results and artifacts. Never claim a route works
+  without a canary run and its evidence.
+- Close every browser session you open with `mcp_uc_browser_close`.
+
+## Inputs
+
+Collect and normalize before launching a browser:
+
+| Input | Required | Handling |
+| :--- | :--- | :--- |
+| Targets | Yes | One URL/domain, a list, or rows of `target,username,password`. Normalize scheme and hostname; deduplicate; keep the original label for reports. |
+| Credentials | Per target | Use supplied credentials. If absent, check configured environment/credential sources. Never invent credentials; report missing credentials as an external input blocker. |
+| Objective | Optional | Default is authenticated login success. If a post-login page or data extraction is requested, encode it as an observable success predicate and hand off to `autonomous-objective-navigator`. |
+| Constraints | Optional | Scope limits, concurrency cap, allowed egress class, evidence destinations, forbidden destinations. |
+
+If the caller supplied no targets and none can be discovered from the
+configured workspace, sources, or environment, report that specific blocker
+instead of guessing a website.
+
+## UC-2-MCP tool map
+
+Use these exact tools; do not invent wrapper names.
+
+| Tool | Role in synthesis |
+| :--- | :--- |
+| `mcp_uc_list_solvers` | Read installed solver capabilities and uncovered challenge families before choosing a challenge path. |
+| `mcp_uc_list_sessions` | Inspect live sessions, profiles, ports, and resolved configuration; detect leaked sessions. |
+| `mcp_uc_seed_session` | Prepare an isolated profile and installed solver packages per target/account. |
+| `mcp_uc_configure_proxy` | Bind or rotate egress per target and read the egress binding report. |
+| `mcp_uc_browser_launch` | Launch an isolated browser with a per-profile fingerprint, proxy, and CDP session. |
+| `mcp_uc_browser_stealth` | Apply fingerprint stealth after challenge observation when patches are needed. |
+| `mcp_uc_navigate` | Move through the entry URL, login page, redirects, and post-login pages. |
+| `mcp_uc_capture_page_evidence` | Capture REA selectors, passive anti-bot verdict, page snapshot, forms, storage keys, resource hosts, and post-login verdict. |
+| `mcp_uc_extract_accessibility_tree` | Read the page structure when selectors or iframe boundaries are unclear. |
+| `mcp_uc_locate_element` | Resolve selectors across the four-tier resolver and iframe paths. |
+| `mcp_uc_interact_human` | Type, click, scroll, and submit with human-shaped cursor and keystroke dynamics. |
+| `mcp_uc_resolve_challenge` | Solve or attempt the active challenge; inspect the returned path, verdict, and hint. |
+| `mcp_uc_screenshot` | Capture visual proof of the login page, challenge state, and post-login state. |
+| `mcp_uc_export_telemetry` | Export tool-call and solver statistics for route diagnosis. |
+| `mcp_uc_browser_close` | Terminate the session and release resources after each canary. |
+
+## Multi-target model
+
+Represent the work as a target batch, never as a single implicit target:
+
+```json
+{
+  "batch_id": "route-batch-<timestamp>",
+  "targets": [
+    {
+      "target_id": "target-1",
+      "entry_url": "https://example.com/login",
+      "domain": "example.com",
+      "credentials_ref": "optional-reference-not-a-secret",
+      "objective": "authenticated-login",
+      "constraints": {}
+    }
+  ]
+}
+```
+
+Group targets by hostname/template when they share a login stack, but keep
+per-target route specs and per-target canary evidence. A shared template may
+supply common steps; a target-specific override must be able to replace
+selectors, entry URL, challenge policy, success predicate, egress, and timing
+without editing the template. Never let one target's successful canary stand
+in for another target's proof.
+
+For each target:
+
+1. Resolve the entry URL and redirect chain.
+2. Detect login form(s), iframe paths, and multi-step flows.
+3. Record selector candidates from `mcp_uc_capture_page_evidence` and
+   `mcp_uc_locate_element`.
+4. Detect challenge families and anti-bot verdicts.
+5. Record the observable authenticated predicate and any post-login objective.
+6. Emit a route spec and a canary result.
+
+## Closed-loop procedure
+
+### Phase 1 — Batch intake and grouping
+
+1. Parse the target set from URLs, domains, files, or credential rows.
+2. Deduplicate by normalized hostname + entry path; preserve credential-target
+   associations.
+3. Group targets that share a likely template only as an optimization; keep
+   every target independently addressable.
+4. Create a batch record with target ids and statuses.
+
+### Phase 2 — Per-target reconnaissance
+
+For each target, with an isolated profile and egress:
+
+1. `mcp_uc_list_solvers` and `mcp_uc_list_sessions` to establish baseline
+   capabilities and ensure no stale session is reused.
+2. `mcp_uc_seed_session` for the target/account profile.
+3. `mcp_uc_configure_proxy` with the required egress mode and read the binding.
+4. `mcp_uc_browser_launch` with an isolated profile and per-profile fingerprint.
+5. `mcp_uc_navigate` to the entry URL.
+6. `mcp_uc_capture_page_evidence` with snapshot enabled; collect selectors,
+   forms, verdict, storage key names, resource hosts, and page state.
+7. `mcp_uc_extract_accessibility_tree` and `mcp_uc_locate_element` where the
+   evidence record is ambiguous or the form is inside a frame.
+8. `mcp_uc_screenshot` to bind a visual baseline.
+
+Do not fill gaps with guesses when a tool can answer; if the page is blank,
+still loading, or redirecting, wait/re-navigate and capture again.
+
+### Phase 3 — Autonomous capability audit
+
+Call the `autonomous-capability-audit` skill for each distinct target/template.
+It must return executable runtime requirements: fingerprint/stealth policy,
+egress class and bypass hosts, challenge policy and solver family, extension
+configuration, interaction/timing profile, and unknowns that require
+`autonomous-challenge-forge` or the learning loop.
+
+### Phase 4 — Route synthesis
+
+Emit a route spec that contains, at minimum:
+
+- target set and template/override relationship;
+- entry URL and redirect rules;
+- login steps with ordered actions and selector tiers;
+- challenge policy (detect, solve, verify, retry, refresh, cooldown);
+- timing, mouse, typing, and timeout profile;
+- identity/isolation profile and egress binding;
+- success predicate (URL/title/visible text/selector/API state);
+- optional post-login objective contract;
+- evidence and delivery requirements;
+- failure taxonomy and recovery rules;
+- attempt and retry caps.
+
+Generate executable route code in the host project's existing conventions.
+Keep credentials in the configured secret source, never in generated source or
+evidence.
+
+### Phase 5 — Canary execution
+
+Run the route on one target/account at a time through the UC-2-MCP tools.
+Record every tool result, report, screenshot, and telemetry export. A canary
+passes only when the success predicate is observed and the evidence is stored
+without secrets.
+
+### Phase 6 — Evidence-driven repair
+
+On canary failure:
+
+1. Read the report, last screenshot, page evidence, accessibility tree, and
+   telemetry.
+2. Classify the failure:
+   - selector/flow drift → repair steps or selector tiers;
+   - challenge unsolved → hand to `autonomous-challenge-forge`;
+   - credential rejected → mark that credential invalid; do not weaken the
+     route to “fix” it;
+   - egress/risk block → change egress/cooldown via identity-egress rules;
+   - post-login predicate missing → inspect the actual authenticated page and
+     update the predicate or hand to `autonomous-objective-navigator`;
+   - infrastructure/timeout → retry with backoff without consuming a
+     credential attempt.
+3. Apply the smallest change to the route spec.
+4. Re-run the canary with a fresh isolated profile.
+5. Keep the change only if the canary passes and no prior passing target
+   regresses.
+
+Repeat until every target is terminal: passed, credential-rejected,
+unsupported-by-policy, or blocked by a specific external dependency.
+
+## Route spec example
+
+```json
+{
+  "route_id": "route-<domain>-v1",
+  "targets": ["example.com", "shop.example.com"],
+  "entry_url": "https://example.com/login",
+  "steps": [
+    {"action": "navigate", "url": "https://example.com/login"},
+    {"action": "type", "selector_tiers": ["#email", "input[name=email]"]},
+    {"action": "type", "selector_tiers": ["#password", "input[type=password]"]},
+    {"action": "click", "selector_tiers": ["button[type=submit]"]}
+  ],
+  "challenge_policy": {
+    "detect": ["slider", "image_grid", "managed", "turnstile"],
+    "solve_with": ["mcp_uc_resolve_challenge"],
+    "max_attempts": 2,
+    "on_fail": "refresh_or_rotate"
+  },
+  "success_predicate": {
+    "url_not_contains": "/login",
+    "any_of": [{"selector": "[data-testid=dashboard]"}, {"text": "Sign out"}]
+  },
+  "identity": {"isolation": "per-account", "fingerprint": "per-profile", "egress": "configured"},
+  "evidence": ["screenshot", "page_evidence", "telemetry"],
+  "failure_taxonomy": ["selector_drift", "challenge", "credential_rejected", "egress_block", "timeout"]
+}
+```
+
+Adapt field names to the project's conventions; preserve the semantics.
+
+## Failure taxonomy and recovery
+
+| Class | Signal | Autonomous response |
+| :--- | :--- | :--- |
+| `selector_drift` | `mcp_uc_locate_element` or `mcp_uc_interact_human` cannot resolve a step | Re-read evidence/accessibility tree, add selector tier, retry canary. |
+| `challenge_unsolved` | `mcp_uc_resolve_challenge` returns unresolved or unknown family | Hand to `autonomous-challenge-forge`; refresh/retry within cap; never fake success. |
+| `credential_rejected` | Challenge solved, page remains on login/error with no challenge blocker | Mark credential rejected; do not change route or rotate identity to retry same bad credential. |
+| `egress_block` | WAF/risk verdict or ASN reputation failure | Apply egress/identity policy and cooldown; retry with a fresh binding if policy allows. |
+| `post_login_mismatch` | Login redirects away but success predicate is not observed | Capture authenticated page; repair predicate or route to objective navigator. |
+| `timeout` | Tool or step exceeds its deadline | Close session, inspect telemetry, adjust timeout/pace, retry as infra failure. |
+| `unsupported` | No solver/capability/policy path exists | Record exact missing capability and hand to capability audit/learning loop. |
+
+## Verification and completion
+
+The batch is complete only when:
+
+- every target has a terminal status and a route spec version;
+- every passing target has a canary report with login success evidence and no
+  secret leakage;
+- every failed target has a classified reason (not “unknown”);
+- all sessions are closed and profiles cleaned;
+- the batch report lists per-target route version, evidence paths, attempts,
+  and remaining external blockers.
+
+## Interop
+
+- Calls `autonomous-capability-audit` for runtime requirements.
+- Calls `autonomous-challenge-forge` for new/unsolved challenges.
+- Calls `autonomous-identity-egress-lattice` for profiles and egress.
+- Calls `autonomous-objective-navigator` for post-login goals.
+- Calls `autonomous-bulk-scheduler` to run the finished route at scale.
+- Feeds `autonomous-capture-learning-loop` with canary and failure evidence.

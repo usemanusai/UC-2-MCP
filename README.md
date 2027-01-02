@@ -13,7 +13,7 @@ Real Chrome, human-shaped input, patched fingerprints, and a challenge resolver 
 [![Rust](https://img.shields.io/badge/rust-1.100.1%2B-6b34db?logo=rust&logoColor=white)](Cargo.toml)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%2B%20HTTP-6b34db)](crates/uc-mcp/src/transport.rs)
 
-[Quick start](#quick-start) · [Demos](#demos) · [What it does](#what-it-does) · [Tools](#tools) · [Solver extensions](#solver-extensions) · [Configuration](#configuration) · [Deploying into ARTEX](docs/artex-deployment.md)
+[Quick start](#quick-start) · [Demos](#demos) · [What it does](#what-it-does) · [Tools](#tools) · [Solver extensions](#solver-extensions) · [Configuration](#configuration) · [Skills](#skills) · [Deploying into ARTEX](docs/artex-deployment.md)
 
 </div>
 
@@ -373,6 +373,35 @@ passes configuration through the `env` block of its `mcp_servers` row.
   credential-shaped environment names, so pass `api_key` per call (or bake the
   key into an image layer). BYOK solver credentials use `solver_secrets` the
   same way.
+
+## Skills
+
+`skills/` carries agent-agnostic `SKILL.md` workflows for building and running
+automated login routes with the UC-2-MCP tools. Each skill is self-contained
+and works with any AI coding agent that can read a skill folder and call the
+`uc` MCP server.
+
+| Skill | What it covers |
+| :--- | :--- |
+| `autonomous-multi-target-route-synthesis` | Map and build a complete login route for one target or a batch/list of targets, then iterate from evidence. |
+| `autonomous-capability-audit` | Derive fingerprint, stealth, egress, challenge, extension, and interaction requirements from live tool evidence. |
+| `autonomous-challenge-forge` | Detect unseen/failing challenges, capture evidence, forge or adapt a solver, replay, register, and fall back. |
+| `autonomous-self-healing-route` | Classify route drift, patch minimally, canary, and roll back on regression. |
+| `autonomous-identity-egress-lattice` | Allocate one unique profile/fingerprint/egress binding per account attempt and clean it up. |
+| `autonomous-capture-learning-loop` | Turn REA captures, screenshots, and telemetry into a redacted corpus and validate strategy improvements. |
+| `autonomous-objective-navigator` | Reach and verify the post-login objective (account, billing, data, etc.) and capture proof. |
+| `autonomous-bulk-scheduler` | Run a durable queue with leases, retries, cooldowns, heartbeats, and crash recovery. |
+| `autonomous-evidence-delivery` | Deliver success evidence and failure alerts to approved destinations and verify landing/pins. |
+| `autonomous-credential-intake` | Discover, normalize, deduplicate, validate, and quarantine credentials from configured sources. |
+
+The ten skills are also bundled as a plugin-ready folder at
+`plugins/uc-autonomous-login/` (`plugin.json`, `README.md`, and synchronized
+`skills/<name>/SKILL.md` copies). Copy individual folders from `skills/` into
+`.agents/skills/` (or another agent skills directory), or add the plugin folder
+through Settings → MCP & plugins. After editing a canonical skill, run
+`scripts/sync-autonomous-login-bundle.sh` to refresh the bundle. The existing
+`skills/captcha-vision-solve/` skill remains available for image-grid
+fallbacks.
 
 ## Deploying into ARTEX
 
