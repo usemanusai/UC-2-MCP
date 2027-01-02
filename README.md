@@ -389,12 +389,12 @@ and works with any AI coding agent that can read a skill folder and call the
 | `autonomous-self-healing-route` | Classify route drift, patch minimally, canary, and roll back on regression. |
 | `autonomous-identity-egress-lattice` | Allocate one unique profile/fingerprint/egress binding per account attempt and clean it up. |
 | `autonomous-capture-learning-loop` | Turn REA captures, screenshots, and telemetry into a redacted corpus and validate strategy improvements. |
-| `autonomous-objective-navigator` | Reach and verify the post-login objective (account, billing, data, etc.) and capture proof. |
-| `autonomous-bulk-scheduler` | Run a durable queue with leases, retries, cooldowns, heartbeats, and crash recovery. |
-| `autonomous-evidence-delivery` | Deliver success evidence and failure alerts to approved destinations and verify landing/pins. |
-| `autonomous-credential-intake` | Discover, normalize, deduplicate, validate, and quarantine credentials from configured sources. |
-| `autonomous-full-login-route` | Run the complete A-Z route pipeline from intake through mapping, audit, implementation, verification, delivery, and deployment. |
-| `autonomous-rea-full-capture` | Export the full live REA capture bundle, including authenticated routes, snapshots, selectors, screenshots, accessibility, and telemetry. |
+| `autonomous-objective-navigator` | Reach and verify the post-login objective, capture complete REA evidence including HTML/innerHTML/outerHTML at landing and objective states, and deliver through the selected channel. |
+| `autonomous-bulk-scheduler` | Run a durable queue with leases, retries, cooldowns, heartbeats, crash recovery, and safe backup/requeue for incomplete evidence or delivery. |
+| `autonomous-evidence-delivery` | Deliver complete evidence bundles and failure alerts through any channel adapter resolved from environment variables/config first (chat, email, webhook, object storage, filesystem, custom), with an optional interactive menu fallback, allow-lists, verification, and optional pinning. |
+| `autonomous-credential-intake` | Discover, receive, parse (text/files/databases/documents/archives/images/OCR), normalize, deduplicate, validate, and quarantine credentials from any configured source channel. |
+| `autonomous-full-login-route` | Run the complete A-Z route pipeline from intake through mapping, audit, implementation, full REA capture, verification, channel-agnostic delivery, and deployment. |
+| `autonomous-rea-full-capture` | Export the full live REA capture bundle, including authenticated routes, HTML/innerHTML/outerHTML, visible text, forms, selectors, screenshots, accessibility, and telemetry. |
 | `autonomous-reinforcement-learning` | Turn real captures into a provenance-tagged corpus and mathematically evaluate/adapt challenge and route policies with replay, canary, and rollback. |
 | `autonomous-captcha-extension-forge` | Build a complete Manifest V3 CAPTCHA solver extension, verify it live, package it, and register it in the solver catalog. |
 
@@ -406,7 +406,14 @@ through Settings → MCP & plugins. After editing a canonical skill, run
 `scripts/sync-autonomous-login-bundle.sh` to refresh the bundle. Bundle-level
 trigger eval prompts live in `evals/evals.json`. The existing
 `skills/captcha-vision-solve/` skill remains available for image-grid
-fallbacks.
+fallbacks. Skills are target- and channel-agnostic: evidence capture defaults
+to the full REA bundle (HTML, innerHTML, outerHTML, page evidence,
+accessibility, screenshots, telemetry), and delivery resolves the channel from
+environment variables/config first (for example `UC_DELIVERY_CHANNEL`,
+`UC_DELIVERY_ADAPTER`, `UC_DELIVERY_DESTINATION`, `UC_EVIDENCE_CAPTURE_MODE`,
+and `UC_INTAKE_SOURCES`) with an optional interactive menu fallback instead of
+assuming Telegram. Unattended runs record `delivery_unconfigured` rather than
+waiting for input.
 
 ## Deploying into ARTEX
 

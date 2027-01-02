@@ -136,11 +136,14 @@ For each target, with an isolated profile and egress:
 3. `mcp_uc_configure_proxy` with the required egress mode and read the binding.
 4. `mcp_uc_browser_launch` with an isolated profile and per-profile fingerprint.
 5. `mcp_uc_navigate` to the entry URL.
-6. `mcp_uc_capture_page_evidence` with snapshot enabled; collect selectors,
-   forms, verdict, storage key names, resource hosts, and page state.
+6. `mcp_uc_capture_page_evidence` with `include_snapshot: true`,
+   `include_html: true`, and `include_text: true`; collect selectors, `html`,
+   `innerHTML`, `outerHTML`, visible text, forms, verdict, storage key names,
+   resource hosts, and page state.
 7. `mcp_uc_extract_accessibility_tree` and `mcp_uc_locate_element` where the
    evidence record is ambiguous or the form is inside a frame.
-8. `mcp_uc_screenshot` to bind a visual baseline.
+8. `mcp_uc_screenshot` to bind a viewport/full-page visual baseline as part of
+   the complete REA bundle, never as the only artifact.
 
 Do not fill gaps with guesses when a tool can answer; if the page is blank,
 still loading, or redirecting, wait/re-navigate and capture again.
@@ -228,7 +231,7 @@ unsupported-by-policy, or blocked by a specific external dependency.
     "any_of": [{"selector": "[data-testid=dashboard]"}, {"text": "Sign out"}]
   },
   "identity": {"isolation": "per-account", "fingerprint": "per-profile", "egress": "configured"},
-  "evidence": ["screenshot", "page_evidence", "telemetry"],
+  "evidence": ["html", "innerHTML", "outerHTML", "visible_text", "page_evidence", "accessibility_tree", "screenshot", "telemetry"],
   "failure_taxonomy": ["selector_drift", "challenge", "credential_rejected", "egress_block", "timeout"]
 }
 ```
@@ -252,8 +255,9 @@ Adapt field names to the project's conventions; preserve the semantics.
 The batch is complete only when:
 
 - every target has a terminal status and a route spec version;
-- every passing target has a canary report with login success evidence and no
-  secret leakage;
+- every passing target has a canary report with login success evidence,
+  complete REA artifacts (`html`, `innerHTML`, `outerHTML`, visible text, page
+  evidence, accessibility tree, screenshots, telemetry), and no secret leakage;
 - every failed target has a classified reason (not 'unknown');
 - all sessions are closed and profiles cleaned;
 - the batch report lists per-target route version, evidence paths, attempts,

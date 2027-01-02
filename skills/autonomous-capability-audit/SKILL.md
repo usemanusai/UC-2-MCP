@@ -41,7 +41,7 @@ call needed to resolve it, and continue with a safe default where one exists.
 | Input | Source |
 | :--- | :--- |
 | Target set | `autonomous-multi-target-route-synthesis` batch or caller input; one or many targets. |
-| Baseline evidence | `mcp_uc_capture_page_evidence` (snapshot enabled), accessibility tree, screenshots, telemetry. |
+| Baseline evidence | `mcp_uc_capture_page_evidence` with `include_snapshot: true`, `include_html: true`, and `include_text: true` (HTML, innerHTML, outerHTML, visible text, forms, storage keys, resource hosts), accessibility tree, screenshots, telemetry. |
 | Capability catalogue | `mcp_uc_list_solvers`, `mcp_uc_list_sessions` with `include_config`. |
 | Constraints | Allowed egress class, forbidden destinations, concurrency, authorization scope. |
 
@@ -240,7 +240,7 @@ The profile must be directly consumable by the route synthesizer.
     "waits_ms": {"selector": 5000, "post_click": 1500, "post_challenge": 2500},
     "pace_secs": 30
   },
-  "evidence_requirements": ["screenshot", "page_evidence", "telemetry"],
+  "evidence_requirements": ["html", "innerHTML", "outerHTML", "visible_text", "page_evidence", "accessibility_tree", "screenshot", "telemetry"],
   "capability_gaps": [],
   "unknowns": []
 }

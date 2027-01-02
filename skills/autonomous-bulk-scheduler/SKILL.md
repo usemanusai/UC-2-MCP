@@ -153,7 +153,9 @@ Classify the outcome before writing state:
 
 | Outcome | Queue state | Attempt accounting | Next action |
 | :--- | :--- | :--- | :--- |
-| Login success | `success` | credential attempt consumed | Deliver evidence; close/clean. |
+| Login success with complete evidence | `success` | credential attempt consumed | Deliver full REA evidence bundle through selected channel; close/clean. |
+| Login success but required evidence missing/truncated | `pending` (or `failed` after capture retry cap) | credential attempt consumed | Re-capture or requeue the capture stage; never mark success on screenshot-only/partial evidence. |
+| Login success but delivery failed/unverified | `pending` (or `failed` after delivery retry cap) | credential attempt consumed | Retry delivery through selected channel adapter; record exact adapter error; preserve evidence. |
 | Credential rejected after challenge cleared | `failed` if attempts exhausted, else `pending` | credential attempt consumed | Backoff; quarantine/reject credential after max. |
 | Challenge/infra failure | `pending` (or `failed` after max infra) | credential attempt not consumed | Exponential backoff; cooldown on risk/rate-limit. |
 | Interrupted/stopped | `pending` | attempt released | Reclaim on next loop. |
@@ -170,6 +172,20 @@ After each attempt:
 - call `mcp_uc_browser_close` and clean the profile/evidence per retention;
 - wait the configured pace/cooldown;
 - re-check queue counts and heartbeat before claiming again.
+
+## Bulk reset and requeue safety
+
+When a user or policy requires restarting a batch or requeueing completed items
+(for example because a required evidence capture was missing):
+
+1. Back up the queue/state database before mutation and record the backup path.
+2. Preserve existing evidence, event history, and delivery records; never delete
+   them to force a clean rerun.
+3. Reset only the explicitly selected scope/status and clear attempts/cooldowns
+   according to policy; record before/after counts.
+4. Verify item ordering, claimability, and service health after restart.
+5. Confirm the new run produces the complete required evidence bundle and
+   verified delivery before declaring success.
 
 ## Retry and cooldown policy
 
@@ -192,6 +208,8 @@ After each attempt:
 | MCP server unavailable | Back off, probe health, retry; do not burn credential attempts. |
 | Rate-limit/risk cooldown | Sleep until cooldown; reset streak after successful pass. |
 | Disk/evidence pressure | Prune according to retention; keep reports/evidence required by policy. |
+| Missing/truncated REA evidence | Re-capture with higher limits or requeue capture stage; do not mark success. |
+| Delivery channel unavailable | Resolve channel from environment/config first; interactive menu only when available; unattended records `delivery_unconfigured`; record exact missing adapter/permission; do not silently substitute. |
 | Repeated crash loop | Backoff and mark items infra-failed after cap; report. |
 
 ## Observability and reporting
@@ -212,5 +230,8 @@ credential secret appears in logs or state files.
 
 - All queued items are terminal or have a scheduled retry within policy.
 - Every attempt has an outcome, report path (where required), and failure class.
+- Every successful item has the complete REA evidence bundle and verified
+  delivery through the selected channel, or an explicit unavailable/undelivered
+  record with reason.
 - No stale claims, leaked sessions, or unclean profiles remain.
 - Metrics and heartbeat reflect the final state.

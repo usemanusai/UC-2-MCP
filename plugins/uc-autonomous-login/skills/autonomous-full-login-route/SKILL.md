@@ -1,6 +1,6 @@
 ---
 name: autonomous-full-login-route
-description: "Use this skill whenever the user asks for a full login route, complete login automation, an end-to-end UC-2-MCP login flow from scratch, or a production login route covering mapping, analysis, capability audit, implementation, verification, delivery, and deployment for one or more websites. It runs the complete A-Z pipeline, asks a user-friendly intake menu only when targets or credentials are missing, and never stops at a partial plan or placeholder implementation This is the user-facing entry point for a full login route request; for only the lower-level route-synthesis sub-step without the full intake/deployment pipeline, use autonomous-multi-target-route-synthesis."
+description: "Use this skill whenever the user asks for a full login route, complete login automation, an end-to-end UC-2-MCP login flow from scratch, or a production login route covering mapping, analysis, capability audit, implementation, full REA evidence capture, verification, channel-agnostic delivery, and deployment for one or more websites. It runs the complete A-Z pipeline autonomously, resolves targets/credentials/delivery from environment variables or configuration first, uses a user-friendly intake menu only as an interactive fallback when inputs are missing, captures complete REA bundles including HTML/innerHTML/outerHTML by default, and never stops at a partial plan or placeholder implementation. This is the user-facing entry point for a full login route request; for only the lower-level route-synthesis sub-step without the full intake/deployment pipeline, use autonomous-multi-target-route-synthesis."
 metadata:
   mcps: uc
 ---
@@ -43,24 +43,56 @@ route, a single-target proof, or a description of missing work.
 
 ## Phase 0 - Intake
 
-If the user already supplied websites, URLs, target files, or credentials, use
-them directly and continue without asking.
+Resolve targets and credentials autonomously first from the user request,
+environment variables, or project configuration: `UC_ROUTE_TARGETS`
+(comma-separated URLs/domains or a file path), `UC_ROUTE_CREDENTIALS_SOURCE`
+(configured credential source id), and the `UC_INTAKE_*` source variables.
+If they are resolved, continue without asking.
 
-If no website/target was supplied, ask one user-friendly menu question with
-these choices:
+Only if no target is configured and the run is interactive, ask one
+user-friendly menu question with these choices:
 
 1. One website URL or domain.
 2. A list of websites, domains, or URLs.
 3. A CSV/JSON/text file containing targets or target+credential rows.
 4. Use targets discovered from the configured project/environment sources.
 
-In the same intake question, ask whether the user will provide valid test
-credentials up front, with these choices:
+In the same interactive intake question, ask whether the user will provide
+valid test credentials up front, with these choices:
 
 1. Yes - provide credentials through the configured secure source or file
    reference.
 2. No - discover credentials from configured sources.
 3. Not needed for mapping; defer authentication to the route runtime.
+
+In an unattended run with no configured target or credential source, record
+`route_inputs_unconfigured` with the missing variable names and stop only
+that target/route path instead of waiting for human input.
+
+Resolve the delivery channel autonomously first from environment variables or
+project configuration: `UC_DELIVERY_CHANNEL`, `UC_DELIVERY_ADAPTER`,
+`UC_DELIVERY_DESTINATION`, `UC_DELIVERY_ALLOWED`, `UC_DELIVERY_FORBIDDEN`,
+`UC_DELIVERY_PIN_POLICY`, `UC_DELIVERY_RETRY_CAP`, and `UC_DELIVERY_MODE`
+(see `autonomous-evidence-delivery`). If the request explicitly names a
+channel/destination, use it. Never default to Telegram or any other channel.
+
+If none of those exists and the run is interactive (or `UC_DELIVERY_MODE=ask`),
+ask one user-friendly menu question with these choices:
+
+1. Existing configured project channel/adapter.
+2. Direct-message/chat platform (choose the connected adapter, for example
+   Telegram, Slack, Discord, Teams, or another chat MCP/API).
+3. Email.
+4. Webhook or HTTP API endpoint.
+5. Cloud/object storage (S3-compatible, GCS, Azure Blob, Drive, or another
+   configured store).
+6. Local filesystem, artifact directory, or shared workspace path.
+7. No external delivery; return artifact paths and the report only.
+
+In an unattended run with no configured channel, record
+`delivery_unconfigured`, keep the artifact paths, and continue the route
+instead of waiting for human input. Record the selected channel, destination,
+adapter tool names, and verification method in the route contract.
 
 Do not ask the user to choose selectors, timing, fingerprinting, stealth,
 proxy, extensions, or captcha strategy; UC-2-MCP tools must determine those.
@@ -102,12 +134,15 @@ For every target, with an isolated identity and egress:
 4. `mcp_uc_browser_launch` with the isolated profile, per-profile fingerprint,
    and configured extensions.
 5. `mcp_uc_navigate` to the entry URL and record redirects.
-6. `mcp_uc_capture_page_evidence` with snapshot enabled; record selectors,
-   forms, frames, storage key names, resource hosts, passive anti-bot verdict,
-   and page metadata.
+6. `mcp_uc_capture_page_evidence` with `include_snapshot: true`,
+   `include_html: true`, and `include_text: true`; record selectors, `html`,
+   `innerHTML`, `outerHTML`, visible text, forms, frames, storage key names,
+   resource hosts, passive anti-bot verdict, live selector map, and page
+   metadata. Do not rely on screenshot-only capture.
 7. `mcp_uc_extract_accessibility_tree` and `mcp_uc_locate_element` for every
    candidate field/control; record selector tier and frame path.
-8. `mcp_uc_screenshot` for the login baseline.
+8. `mcp_uc_screenshot` for viewport and full-page baseline visual evidence as
+   part of the complete REA bundle, never as the only artifact.
 9. Explore non-destructive navigation paths to map multi-step login, SSO,
    modal login, password reset, MFA, challenge pages, and post-login landing
    pages.
@@ -122,6 +157,9 @@ Map every target completely:
 - challenge families, widget signatures, verdict/code fields, hints;
 - resource hosts and hosts needing bypass or direct egress;
 - storage key names and post-login URL/title/text/selector indicators;
+- complete REA capture fields: `html`, `innerHTML`, `outerHTML`, visible text,
+  forms, resource hosts, selectors, verdicts, live selector map, accessibility
+  tree, screenshots, and telemetry;
 - selector stability across two captures and every candidate tier;
 - authenticated navigation graph for post-login objective mapping.
 
@@ -191,9 +229,12 @@ conventions:
    failure taxonomy.
 2. **Runtime implementation:** isolated identity/egress acquisition, browser
    launch, navigation, human-shaped interaction, challenge orchestration,
-   post-login navigation, evidence capture, report writing, cleanup. Prefer
-   Rust for the runtime, queue, state store, and CLI. Use complete error
-   handling and retries; never simplify.
+   post-login navigation, complete REA evidence capture (HTML, innerHTML,
+   outerHTML, visible text, page evidence, accessibility tree, screenshots,
+   telemetry), report writing, cleanup. Prefer Rust for the runtime, queue,
+   state store, and CLI. Use complete error handling and retries; never
+   simplify. Never mark a run successful when a required evidence artifact is
+   missing, truncated, or undelivered.
 3. **Chrome extensions:** verify/install/configure existing extensions; if a
    new solver extension is required, implement it through the extension-forging
    skill and register it in the existing solver catalog.
@@ -204,9 +245,12 @@ conventions:
    continuously; per-attempt reports, evidence paths, telemetry, and delivery
    status; stale-claim recovery and idempotent writes.
 6. **Worker/service packaging:** entrypoint, configuration, environment
-   contract, service/worker supervision, heartbeat/watchdog, graceful shutdown,
-   cleanup hooks, backups, and deployment instructions when the route runs as
-   a service.
+   contract, single-instance lock, service/worker supervision, heartbeat and
+   watchdog, isolated child attempts with hard timeout, stale-claim recovery,
+   graceful shutdown, cleanup hooks, backups before schema/reset operations,
+   rollback, health probe, and deployment instructions when the route runs as
+   a service. Wire any existing credential pipeline into the durable queue
+   without breaking it.
 7. **Documentation:** update the project's README, deployment guide, layout,
    configuration table, limitations, and tests for every added file, flag,
    environment variable, or behavior.
@@ -222,8 +266,16 @@ Manifest V3 patterns verified through Context7 and live Chrome documentation.
 For every target/account in the batch:
 
 1. Run a canary through the real UC-2-MCP tools with a fresh isolated profile.
-2. Capture the post-login predicate, `mcp_uc_screenshot`,
-   `mcp_uc_capture_page_evidence`, and `mcp_uc_export_telemetry`.
+2. Capture the post-login predicate and complete REA evidence at the
+   authenticated landing and objective states: `mcp_uc_capture_page_evidence`
+   with `include_snapshot: true`, `include_html: true`, and
+   `include_text: true`; `mcp_uc_extract_accessibility_tree`;
+   `mcp_uc_screenshot` (viewport and full-page); and
+   `mcp_uc_export_telemetry`. The bundle must include `html`, `innerHTML`,
+   `outerHTML`, visible text, forms, storage key names, resource hosts, REA
+   selectors/verdict/live map, accessibility tree, screenshots, and telemetry.
+   If a required artifact is missing or truncated, classify
+   `capture_incomplete` and repair/requeue rather than marking success.
 3. Classify every failure as selector drift, flow drift, challenge failure,
    unsupported challenge, credential rejection, egress/risk block, post-login
    predicate mismatch, timeout, or upstream outage.
@@ -242,12 +294,17 @@ target must have its own canary proof or explicit classified outcome.
 - Write a structured route report per target: target, route version, runtime
   profile, attempts, outcome, failure class, evidence paths, telemetry path,
   duration, delivery status.
-- Deliver success evidence and final-failure alerts according to the configured
-  destination policy; verify landing and pin state; block forbidden chats.
+- Deliver complete success evidence bundles and final-failure alerts through
+  the selected channel adapter according to the configured destination policy;
+  verify landing and pin state when supported; block forbidden destinations.
+  Never default to Telegram or claim full delivery when only a report/link was
+  transferred.
 - If bulk or continuous operation is requested, deploy through the durable
-  queue/scheduler with heartbeat, retries, cooldowns, cleanup, and recovery.
+  queue/scheduler with single-instance lock, isolated child attempts, hard
+  timeout, heartbeat/watchdog, retries, cooldowns, stale-claim recovery,
+  backup/rollback, cleanup, and recovery.
 - Verify service health, queue state, logs, evidence retention, and delivery
-  status before declaring completion.
+  status through the selected channel adapter before declaring completion.
 - Close all sessions, remove temporary profiles, and confirm no secrets exist
   in reports, logs, or committed files.
 
@@ -261,6 +318,9 @@ target must have its own canary proof or explicit classified outcome.
 | Credential rejected after challenge cleared | Mark credential rejected; do not change route or rotate identity to retry it. |
 | Egress/ASN/risk block | Apply cooldown and fresh identity/egress policy; do not hammer. |
 | Post-login objective missing | Re-map authenticated navigation; update predicate or objective path. |
+| Required REA evidence missing/truncated | Raise capture limits or re-capture; record unavailable fields; requeue instead of marking success. |
+| Delivery channel missing/unavailable | Resolve from environment/config first; use interactive menu only when available; in unattended mode record `delivery_unconfigured` and continue; report exact missing adapter/permission; do not silently substitute another channel. |
+| Delivery verification failed | Record sent/unverified or failed; retry within policy; requeue when delivery is required. |
 | Timeout or worker crash | Close/clean session; backoff; retry as infrastructure failure without consuming credential attempt. |
 | Missing dependency or extension | Record exact dependency; research/install via current docs; do not fake a solve. |
 | Upstream outage | Backoff and report; do not rewrite route logic. |
@@ -272,6 +332,10 @@ The route is complete only when all of the following are true:
 - every phase above has been executed, not just planned;
 - every target in the batch has a terminal status with evidence;
 - every route step uses real UC-2-MCP tools and real observed data;
+- every successful target has the complete REA evidence bundle (HTML,
+  innerHTML, outerHTML, visible text, page evidence, accessibility tree,
+  screenshots, telemetry) and verified delivery through the selected channel,
+  or an explicit unavailable/undelivered record with reason;
 - all challenge, identity, egress, extension, timing, and post-login
   requirements are implemented;
 - tests/canaries pass or failures are explicitly classified with blockers;

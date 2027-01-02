@@ -16,12 +16,12 @@ review between steps.
 | `autonomous-self-healing-route` | Diagnose drift, patch the route minimally, canary it, and roll back on regression. |
 | `autonomous-identity-egress-lattice` | Allocate and verify one unique profile/fingerprint/egress binding per account attempt. |
 | `autonomous-capture-learning-loop` | Turn REA captures and telemetry into a redacted corpus and validate strategy improvements. |
-| `autonomous-objective-navigator` | Reach and verify the post-login business objective and capture proof. |
-| `autonomous-bulk-scheduler` | Run a durable, self-recovering queue with leases, retries, cooldowns, and watchdogs. |
-| `autonomous-evidence-delivery` | Deliver success evidence and failure alerts to approved destinations and verify landing/pins. |
-| `autonomous-credential-intake` | Discover, normalize, deduplicate, validate, and quarantine credentials from configured sources. |
-| `autonomous-full-login-route` | Run the complete A-Z route pipeline from intake through mapping, audit, implementation, verification, delivery, and deployment. |
-| `autonomous-rea-full-capture` | Export the full live REA capture bundle, including authenticated routes, snapshots, selectors, screenshots, accessibility, and telemetry. |
+| `autonomous-objective-navigator` | Reach and verify the post-login objective, capture complete REA evidence including HTML/innerHTML/outerHTML at landing and objective states, and deliver through the selected channel. |
+| `autonomous-bulk-scheduler` | Run a durable, self-recovering queue with leases, retries, cooldowns, watchdogs, and safe backup/requeue for incomplete evidence or delivery. |
+| `autonomous-evidence-delivery` | Deliver complete evidence bundles and failure alerts through any channel adapter resolved from environment variables/config first, with an optional interactive menu fallback, allow-lists, verification, and optional pinning. |
+| `autonomous-credential-intake` | Discover, receive, parse (text/files/databases/documents/archives/images/OCR), normalize, deduplicate, validate, and quarantine credentials from any configured source channel. |
+| `autonomous-full-login-route` | Run the complete A-Z route pipeline from intake through mapping, audit, implementation, full REA capture, verification, channel-agnostic delivery, and deployment. |
+| `autonomous-rea-full-capture` | Export the full live REA capture bundle, including authenticated routes, HTML/innerHTML/outerHTML, visible text, forms, selectors, screenshots, accessibility, and telemetry. |
 | `autonomous-reinforcement-learning` | Turn real captures into a provenance-tagged corpus and mathematically evaluate/adapt challenge and route policies with replay, canary, and rollback. |
 | `autonomous-captcha-extension-forge` | Build a complete Manifest V3 CAPTCHA solver extension, verify it live, package it, and register it in the solver catalog. |
 
@@ -60,8 +60,15 @@ The skills compose in loops:
    authenticated-page captures; `autonomous-reinforcement-learning` and
    `autonomous-capture-learning-loop` learn from real evidence and feed
    validated improvements back.
-5. `autonomous-evidence-delivery` sends verified results/alerts to approved
-   destinations.
+5. `autonomous-evidence-delivery` sends verified results/alerts through the
+   channel adapter selected by environment variables/config (for example
+   `UC_DELIVERY_CHANNEL`, `UC_DELIVERY_ADAPTER`, `UC_DELIVERY_DESTINATION`)
+   for chat, email, webhook, object storage, filesystem, or custom adapters;
+   the interactive menu is only a fallback when nothing is configured and a
+   human is present, and unattended runs record `delivery_unconfigured`. Full
+   REA capture (HTML, innerHTML, outerHTML, page evidence, accessibility,
+   screenshots, telemetry) is the default evidence bundle and is tunable via
+   `UC_EVIDENCE_*` variables.
 
 ## Synchronization
 

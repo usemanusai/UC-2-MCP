@@ -40,8 +40,8 @@ unredacted credentials.
 
 | Input | Source |
 | :--- | :--- |
-| Page captures | `mcp_uc_capture_page_evidence` with snapshot/selectors/verdicts. |
-| Visuals | `mcp_uc_screenshot` (login, challenge states, post-login). |
+| Page captures | `mcp_uc_capture_page_evidence` with `include_snapshot: true`, `include_html: true`, and `include_text: true`; includes `html`, `innerHTML`, `outerHTML`, visible text, forms, storage key names, resource hosts, selectors, and verdicts. |
+| Visuals | `mcp_uc_screenshot` (login, challenge states, post-login) as part of the complete REA bundle, never the only capture. |
 | Interaction traces | `mcp_uc_interact_human` calls, timing, paths, results. |
 | Challenge outcomes | `mcp_uc_resolve_challenge` steps, verdicts, hints, solver versions. |
 | Telemetry | `mcp_uc_export_telemetry` (JSON/CSV). |
@@ -52,7 +52,7 @@ unredacted credentials.
 
 | Tool | Learning-loop role |
 | :--- | :--- |
-| `mcp_uc_capture_page_evidence` | Primary structured capture: selectors, snapshot, forms, storage key names, resource hosts, anti-bot verdict, post-login verdict. |
+| `mcp_uc_capture_page_evidence` | Primary structured capture: selectors, `html`, `innerHTML`, `outerHTML`, visible text, forms, storage key names, resource hosts, anti-bot verdict, post-login verdict. Always set `include_snapshot: true`, `include_html: true`, and `include_text: true`. |
 | `mcp_uc_screenshot` | Visual corpus for layout/challenge/objective states. |
 | `mcp_uc_export_telemetry` | Timing, tool-call records, solver statistics. |
 | `mcp_uc_interact_human` | Human-shaped action traces and outcomes to learn timing/paths. |
@@ -84,6 +84,9 @@ Normalize every sample to one schema before storage:
   "page": {
     "selectors": {},
     "snapshot_ref": "path-or-hash",
+    "html_ref": "path-or-hash",
+    "innerHTML_ref": "path-or-hash",
+    "outerHTML_ref": "path-or-hash",
     "forms": [],
     "frames": [],
     "storage_key_names": [],
@@ -114,8 +117,11 @@ Redact secrets before writing the sample; keep only key names and references.
 
 ### 1. Capture continuously
 
-- On every route canary/attempt, collect page evidence, screenshots, challenge
-  results, interaction timings, and telemetry.
+- On every route canary/attempt, collect the complete REA capture bundle:
+  `html`, `innerHTML`, `outerHTML`, visible text, forms, storage key names,
+  resource hosts, selectors, verdicts, accessibility tree, screenshots,
+  challenge results, interaction timings, and telemetry. Never collect
+  screenshot-only samples by default.
 - Label outcomes from the route report (login success, credential rejected,
   challenge failed, egress block, infra timeout, objective reached).
 - Store only samples that meet retention/authorization policy.
@@ -163,7 +169,9 @@ Promote a candidate to canary only after offline evaluation passes:
    config.
 2. Run the affected route flow with `mcp_uc_navigate` and challenge/objective
    tools as needed.
-3. Capture `mcp_uc_capture_page_evidence`, `mcp_uc_screenshot`, and
+3. Capture `mcp_uc_capture_page_evidence` with `include_snapshot: true`,
+   `include_html: true`, and `include_text: true`, plus
+   `mcp_uc_extract_accessibility_tree`, `mcp_uc_screenshot`, and
    `mcp_uc_export_telemetry`.
 4. Compare against baseline canary on the same target/conditions.
 5. Promote only if canary improves/meets target without regression; otherwise

@@ -135,13 +135,14 @@
     },
     {
       "id": 13,
-      "prompt": "After login, automatically navigate to the billing/cost center page, extract the balance, verify it, and capture screenshot proof.",
+      "prompt": "After login, automatically navigate to the declared objective page, extract the target value, verify it, capture the complete REA evidence bundle including HTML/innerHTML/outerHTML, and deliver it through the selected channel.",
       "expected_skill": "autonomous-objective-navigator",
-      "expected_output": "A post-login navigation loop that discovers the target page, verifies the objective predicate, extracts the requested value, and captures evidence.",
+      "expected_output": "A post-login navigation loop that discovers the target page, verifies the objective predicate, extracts the requested value, captures the full REA bundle at landing and objective states, and delivers through the selected channel.",
       "expectations": [
-        "Confirms authenticated state first",
+        "Confirms authenticated state and captures the full REA landing bundle first",
         "Defines an observable success predicate",
-        "Captures screenshot/page evidence and closes cleanly"
+        "Captures HTML, innerHTML, outerHTML, page evidence, accessibility tree, screenshots, and telemetry rather than screenshot-only proof",
+        "Resolves the delivery channel from environment variables/config first and uses the interactive menu only as a fallback"
       ]
     },
     {
@@ -152,7 +153,8 @@
       "expectations": [
         "Discovers candidate paths from navigation/accessibility evidence",
         "Handles modals/challenges on the way",
-        "Verifies the objective from observable state"
+        "Verifies the objective from observable state",
+        "Captures full REA evidence for the reached objective state"
       ]
     },
     {
@@ -179,35 +181,43 @@
     },
     {
       "id": 17,
-      "prompt": "Send post-login screenshots and failure alerts to the approved private Telegram group, pin every final failure, verify delivery, and never send to the public group.",
+      "prompt": "Deliver post-login full REA evidence and failure alerts to the approved destination I select, pin every final failure when the channel supports it, verify delivery, and never send to forbidden destinations.",
       "expected_skill": "autonomous-evidence-delivery",
-      "expected_output": "A verified delivery flow with destination allow-listing, failure-alert pinning, landed-state verification, and forbidden-chat blocking.",
+      "expected_output": "A verified channel-agnostic delivery flow with destination allow-listing, failure-alert pinning when supported, landed-state verification, and forbidden-destination blocking.",
       "expectations": [
+        "Uses the selected channel and records its adapter/verification method",
         "Hard-blocks forbidden destinations",
-        "Pins final failure notices according to policy",
-        "Verifies messages/pins via Telegram MCP and redacts secrets"
+        "Pins final failure notices when policy requires and the channel supports it",
+        "Verifies delivery through the selected adapter and redacts secrets",
+        "Delivers full REA evidence rather than screenshot-only evidence"
       ]
     },
     {
       "id": 18,
-      "prompt": "Our route results need reliable Telegram delivery with destination allow-lists, retries, and landed-state verification via Telegram MCP.",
+      "prompt": "Our route results need reliable autonomous delivery to any chosen channel (chat, email, webhook, object storage, filesystem, or custom adapter) configured through environment variables, with destination allow-lists, retries, landed-state verification, and an optional interactive menu fallback.",
       "expected_skill": "autonomous-evidence-delivery",
-      "expected_output": "A delivery adapter contract with allow-listed destinations, retry cap, verification, and structured delivery results.",
+      "expected_output": "A channel-agnostic delivery adapter contract configured from environment variables/config first, with an optional interactive menu fallback, allow-listed destinations, retry cap, verification, and structured delivery results.",
       "expectations": [
-        "Names Telegram MCP send/verify tools",
+        "Resolves delivery channel from environment variables/config first (for example UC_DELIVERY_CHANNEL, UC_DELIVERY_ADAPTER, UC_DELIVERY_DESTINATION)",
+        "Does not default to Telegram or any single channel",
+        "Uses an interactive menu only as a fallback when no configuration exists",
+        "Records delivery_unconfigured instead of blocking in unattended mode",
+        "Defines adapter operations for send, permissions, pin when supported, and read-back verification",
         "Handles partial failures such as pin failure after send",
-        "Records delivery result per destination"
+        "Records delivery result per destination and selected channel"
       ]
     },
     {
       "id": 19,
-      "prompt": "Ingest credentials from Telegram messages and Postgres, normalize and dedupe them, validate with UC-2-MCP, quarantine rejects, and queue them with checkpoints.",
+      "prompt": "Ingest credentials from a chat channel, uploaded files/images, and Postgres, normalize and dedupe them, validate with UC-2-MCP, quarantine rejects, and queue them with checkpoints.",
       "expected_skill": "autonomous-credential-intake",
-      "expected_output": "An idempotent intake pipeline with source adapters, normalization, dedupe, masked logging, validation, quarantine, and checkpoints.",
+      "expected_output": "An idempotent intake pipeline with channel-agnostic source adapters, direct text/file/OCR parsing, normalization, dedupe, masked logging, validation, quarantine, and checkpoints.",
       "expectations": [
         "Separates source errors, malformed rows, rejects, and duplicates",
         "Never deletes source data or logs raw credentials",
-        "Uses isolated UC-2-MCP validation with checkpoints"
+        "Handles direct text/files/archives/documents/images with real parsers and spool worker recovery",
+        "Uses isolated UC-2-MCP validation with checkpoints",
+        "Resolves sources from environment variables/config first and does not assume Telegram or any single source channel"
       ]
     },
     {
@@ -218,7 +228,8 @@
       "expectations": [
         "Defines supported combo formats and normalization",
         "Masks credentials in all reports/logs",
-        "Maintains per-source checkpoints and dedupe keys"
+        "Maintains per-source checkpoints and dedupe keys",
+        "Covers direct text/file/OCR intake and crash-safe spool worker processing"
       ]
     },
     {
@@ -250,35 +261,41 @@
     },
     {
       "id": 24,
-      "prompt": "Build the full login route for these sites from scratch with UC-2-MCP: map everything, audit fingerprints/isolation/residential proxy/captchas/stealth/mouse curves/timings/extensions, then implement, test, deliver, and deploy it end to end.",
+      "prompt": "Build the full login route for these sites from scratch with UC-2-MCP: map everything, audit fingerprints/isolation/residential proxy/captchas/stealth/mouse curves/timings/extensions, capture full REA evidence including HTML/innerHTML/outerHTML, then implement, test, deliver through the selected channel, and deploy it end to end.",
       "expected_skill": "autonomous-full-login-route",
-      "expected_output": "A complete intake-to-deployment route pipeline that executes mapping, analysis, capability audit, implementation, verification, delivery, and deployment without stopping at a partial plan.",
+      "expected_output": "A complete intake-to-deployment route pipeline that executes mapping, analysis, capability audit, implementation, full REA capture, verification, channel-agnostic delivery, and deployment without stopping at a partial plan.",
       "expectations": [
         "Covers the complete A-Z pipeline",
         "Names the exact mcp_uc_* tools used",
+        "Captures full REA evidence including HTML, innerHTML, and outerHTML rather than screenshot-only proof",
+        "Resolves delivery from environment variables/config first and uses the interactive menu only as a fallback",
         "Does not stop at a partial plan or placeholder implementation"
       ]
     },
     {
       "id": 25,
-      "prompt": "I need a complete login automation route from scratch, and I have not provided the websites or credentials yet; ask me the intake questions and then run the full route build autonomously.",
+      "prompt": "I need a complete login automation route from scratch, and I have not provided the websites, credentials, or delivery channel yet; resolve what you can from configuration, ask only for missing inputs interactively, then run the full route build autonomously.",
       "expected_skill": "autonomous-full-login-route",
-      "expected_output": "A user-friendly intake menu for targets and credentials followed by the full autonomous route build pipeline.",
+      "expected_output": "An autonomous route build that resolves configuration first, uses a user-friendly intake menu only for missing interactive inputs, and completes the full pipeline.",
       "expectations": [
-        "Asks a user-friendly menu for missing targets and credential availability",
+        "Asks a user-friendly menu for missing targets and credential availability only when needed",
+        "Resolves the delivery channel from environment variables/config first and asks only as an interactive fallback",
+        "Never defaults to Telegram or any single channel",
+        "Records configuration blockers instead of waiting in unattended mode",
         "Proceeds autonomously after intake",
         "Covers every route phase to completion"
       ]
     },
     {
       "id": 26,
-      "prompt": "Export the full live REA Chrome Extension capture from this navigation session, including every logged-in page, snapshots, selectors, screenshots, accessibility trees, and telemetry.",
+      "prompt": "Export the full live REA Chrome Extension capture from this navigation session, including every logged-in page, HTML, innerHTML, outerHTML, visible text, forms, selectors, screenshots, accessibility trees, and telemetry.",
       "expected_skill": "autonomous-rea-full-capture",
       "expected_output": "A complete normalized REA capture bundle covering public and authenticated routes with raw and normalized artifacts, hashes, redaction, and completeness report.",
       "expectations": [
         "Verifies the REA capture suite is active",
         "Captures logged-in pages and navigation graph",
-        "Exports raw and normalized evidence with hashes and redaction"
+        "Exports raw and normalized evidence with hashes and redaction",
+        "Captures HTML, innerHTML, and outerHTML with truncation/hash accounting rather than screenshot-only data"
       ]
     },
     {
@@ -289,7 +306,8 @@
       "expectations": [
         "Does not claim REA-only fields when dom-probe fallback occurred",
         "Captures every reachable state in scope",
-        "Includes replay manifest and completeness report"
+        "Includes replay manifest and completeness report",
+        "Does not substitute screenshots for missing HTML/DOM fields"
       ]
     },
     {

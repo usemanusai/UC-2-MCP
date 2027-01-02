@@ -1,6 +1,6 @@
 ---
 name: autonomous-evidence-delivery
-description: "Use this skill whenever UC-2-MCP route results, screenshots, extracted data, or final-failure alerts must be delivered to approved chat/webhook destinations and verified. Trigger for 'send results/screenshots to Telegram', 'failure alert with pin', 'approved private group', 'forbidden public chat', 'verify delivery/pin', or 'reliable evidence routing'. It enforces destination allow-lists and forbidden-chat blocking, redacts secrets, sends evidence/alerts, pins according to policy, verifies landed/pinned state via Telegram MCP, and records structured delivery results; do not use it for route generation, credential intake, or scheduler recovery."
+description: "Use this skill whenever UC-2-MCP route results, full REA capture bundles, screenshots, extracted data, or final-failure alerts must be delivered to an approved destination and verified. Trigger for 'deliver results', 'send evidence', 'choose a delivery channel', 'delivery configuration', 'send to Slack/email/webhook/object storage/Telegram', 'failure alert with pin', 'approved destination', 'forbidden destination', 'verify delivery', or 'reliable evidence routing'. It resolves the delivery channel autonomously from environment variables or project configuration first, uses an optional user-friendly menu only as an interactive fallback when nothing is configured, enforces destination allow-lists and forbidden-destination blocking, redacts secrets, delivers complete evidence bundles through the selected adapter, verifies landed state, and records structured delivery results; do not use it for route generation, credential intake, or scheduler recovery."
 metadata:
   mcps: uc
 ---
@@ -8,13 +8,19 @@ metadata:
 # Autonomous evidence delivery
 
 Deliver the right evidence to the right destination and prove it landed. The
-skill owns evidence selection, redaction, destination policy, message/photo
-formatting, pinning, retry, and verification through Telegram MCP or the
-project's configured delivery adapter.
+skill owns evidence selection, redaction, destination policy, channel adapter
+selection, formatting, pinning when the channel supports it, retry, and
+verification. It is channel-agnostic: Telegram, Slack, Discord, Teams, email,
+webhook/HTTP APIs, cloud object storage, local filesystem/artifact stores, and
+custom adapters are all peers. Never assume a channel or make Telegram the
+default.
 
-It is autonomous: it chooses from the approved destination policy, sends,
-verifies, retries, and reports delivery status without asking a human to
-route messages.
+It is autonomous by default: resolve the channel and destination from
+environment variables or project configuration, then send, verify, retry, and
+report delivery status without asking a human. A user-friendly menu is only an
+optional interactive fallback when no environment/config channel exists and a
+human is present; unattended runs fail closed with an explicit
+`delivery_unconfigured` record instead of waiting for input.
 
 ## Full-execution contract
 
@@ -29,66 +35,163 @@ route messages.
 - Deliver only to destinations on the configured allow-list. Hard-block every
   forbidden destination even if another config includes it.
 - Never send credentials, tokens, cookies, or full secret values in captions,
-  messages, filenames, or logs.
-- Never deliver to a public chat unless the policy explicitly allows that
-  public chat; default to private/approved destinations.
-- Verify landed state (message exists, expected destination, pinned when
-  required) before reporting success.
+  messages, filenames, logs, or reports.
+- Never assume a delivery channel and never default to one. Resolve the channel
+  from environment variables, project configuration, or an explicit request.
+  Ask the optional channel menu only when no configuration exists and the run
+  is interactive; in unattended runs record `delivery_unconfigured` and fail
+  closed.
+- Never deliver to a public destination unless policy explicitly allows that
+  destination; default to private or approved destinations.
+- Verify landed state (item exists, expected destination, pinned when required
+  and supported) before reporting success.
 - Do not spam retries: cap delivery attempts and record failures.
 - Respect pin policy: pin every alert when policy says 'pin all'; never
-  auto-unpin a prior pinned message unless policy explicitly requires
-  'latest only.'
+  auto-unpin a prior pinned item unless policy explicitly requires 'latest
+  only.' If the selected channel has no pin capability, record
+  `pinned: not_supported` instead of failing delivery.
+- Deliver complete evidence by default, not screenshot-only evidence. Use the
+  full REA capture bundle from `autonomous-rea-full-capture` and
+  `autonomous-objective-navigator`.
+
+## Autonomous channel resolution
+
+Resolve the channel in this order:
+
+1. Environment variables for the route/runtime (the autonomous default):
+   - `UC_DELIVERY_CHANNEL` - channel family/id (chat, email, webhook,
+     object_storage, filesystem, custom, or an adapter-specific id).
+   - `UC_DELIVERY_ADAPTER` - exact connected adapter/tool namespace (for
+     example `telegram-mcp`, `slack-mcp`, `smtp`, `s3`, `local`).
+   - `UC_DELIVERY_DESTINATION` - destination id, address, URL, bucket prefix,
+     or path.
+   - `UC_DELIVERY_ALLOWED` - comma-separated allow-list.
+   - `UC_DELIVERY_FORBIDDEN` - comma-separated forbidden list.
+   - `UC_DELIVERY_PIN_POLICY` - `none`, `pin_each_final_failure`, or
+     `pin_latest_final_failure`.
+   - `UC_DELIVERY_RETRY_CAP` - integer retry cap.
+   - `UC_DELIVERY_MODE` - `auto` (default), `ask` (interactive menu only),
+     `env` (require env/config, never prompt), or `disabled`.
+2. Project configuration for the same fields when an environment variable is
+   unset.
+3. Explicit channel and destination in the current request.
+4. Only if none of the above exists and the run is interactive (or
+   `UC_DELIVERY_MODE=ask`), ask one user-friendly menu question.
+
+Menu choices (interactive fallback only):
+
+1. Existing configured project channel/adapter.
+2. Direct-message/chat platform (choose the connected adapter, for example
+   Telegram, Slack, Discord, Teams, or another chat MCP/API).
+3. Email.
+4. Webhook or HTTP API endpoint.
+5. Cloud/object storage (S3-compatible, GCS, Azure Blob, Drive, or another
+   configured store).
+6. Local filesystem, artifact directory, or shared workspace path.
+7. No external delivery; return artifact paths and the report only.
+
+After resolution, record the chosen channel, destination, adapter tool names,
+and verification method in the delivery record. If the selected channel has no
+connected adapter, report the exact missing MCP server, CLI, API, credential,
+or permission and stop that delivery path; never silently substitute another
+channel. In unattended mode with no channel configured, write a structured
+`delivery_unconfigured` blocker and continue/return the artifact paths rather
+than hanging.
 
 ## Inputs
 
 | Input | Source |
 | :--- | :--- |
-| Evidence bundle | `mcp_uc_screenshot`, `mcp_uc_capture_page_evidence`, `mcp_uc_export_telemetry`, route report JSON. |
+| Evidence bundle | `mcp_uc_screenshot`, `mcp_uc_capture_page_evidence` with `include_snapshot: true`, `mcp_uc_extract_accessibility_tree`, `mcp_uc_export_telemetry`, full REA capture manifest, route report JSON. |
 | Outcome | Success, final failure, retryable failure, objective result. |
-| Delivery policy | Allowed/forbidden chat ids or webhook targets, message templates, pin rules, retry cap, redaction rules. |
-| Destination permissions | Telegram MCP `getMe`, `getAdmins`, `getParticipants`, `getFullChat`. |
+| Delivery policy | Environment/config-selected channel, allowed/forbidden destinations, message templates, pin rules, retry cap, redaction rules, artifact packaging rules. |
+| Channel adapter | Connected MCP/CLI/API for the chosen channel; adapter capabilities and verification method. |
+
+## Evidence capture configuration
+
+Full REA evidence is the autonomous default. Route/runtime environment variables
+may tune it without changing the skill:
+
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `UC_EVIDENCE_CAPTURE_MODE` | `full_rea` | `full_rea` captures the complete REA bundle; `screenshot_only` is explicit opt-in only. |
+| `UC_EVIDENCE_INCLUDE_HTML` | `true` | Capture `html`, `innerHTML`, and `outerHTML`. |
+| `UC_EVIDENCE_INCLUDE_TEXT` | `true` | Capture visible text, forms, storage key names, and resource hosts. |
+| `UC_EVIDENCE_INCLUDE_ACCESSIBILITY` | `true` | Capture the full accessibility tree. |
+| `UC_EVIDENCE_INCLUDE_SCREENSHOTS` | `true` | Capture viewport/full-page screenshots as part of the bundle. |
+| `UC_EVIDENCE_INCLUDE_TELEMETRY` | `true` | Export tool-call and solver telemetry. |
+| `UC_EVIDENCE_MAX_HTML_BYTES` | high enough for full page | Raise instead of silently truncating HTML; record `html_truncated` if the target exceeds it. |
+
+Never use these variables to drop required evidence silently; record the
+effective settings in the capture/delivery report.
 
 ## Tool map
 
-### Evidence creation (UC-2-MCP)
+### Evidence creation and collection (UC-2-MCP)
 
 | Tool | Use |
 | :--- | :--- |
-| `mcp_uc_screenshot` | Capture success/post-login/objective screenshots (PNG). |
-| `mcp_uc_capture_page_evidence` | Capture selectors, verdict, snapshot, URL/title metadata for the report. |
+| `mcp_uc_capture_page_evidence` | Capture REA selectors, passive anti-bot verdict, live selector map, post-login verdict, and full page snapshot. Always set `include_snapshot: true`, `include_html: true`, and `include_text: true` for delivery evidence. The snapshot carries `html`, `innerHTML`, `outerHTML`, visible text, forms, storage key names, and resource hosts. |
+| `mcp_uc_extract_accessibility_tree` | Capture the full accessibility node graph for each delivered state. |
+| `mcp_uc_screenshot` | Capture viewport and full-page screenshots as part of the bundle, never as the only artifact. |
 | `mcp_uc_export_telemetry` | Export tool-call and solver statistics attached to the report. |
 
-### Delivery and verification (Telegram MCP)
+### Channel adapter contract
 
-| Tool | Use |
+Every channel adapter must expose or implement these operations. Discover the
+connected tools dynamically and record the exact tool names used.
+
+| Adapter operation | Required behavior |
 | :--- | :--- |
-| `telegram-mcp.sendMessage` | Send text alerts/reports to an approved chat. |
-| `telegram-mcp.sendFile` | Send screenshot/evidence files with a caption. |
-| `telegram-mcp.pinMessage` | Pin an alert when pin policy requires it. |
-| `telegram-mcp.unpinMessage` | Unpin only when policy explicitly requires it. |
-| `telegram-mcp.listMessages` | Read recent messages to verify delivery. |
-| `telegram-mcp.searchMessages` | Search for a sent alert/evidence caption or id. |
-| `telegram-mcp.getFullChat` | Verify chat metadata and `pinned_msg_id`. |
-| `telegram-mcp.getAdmins` | Verify bot/account admin/pin permissions. |
-| `telegram-mcp.getParticipants` | Verify destination membership. |
-| `telegram-mcp.getMe` | Resolve the sending identity id/username. |
+| `discover` | Identify the connected MCP server, CLI, API, or filesystem and its available send/verify operations. |
+| `validate_destination` | Confirm destination exists, is on the allow-list, is not forbidden, and is reachable. |
+| `get_permissions` | Confirm send, upload, and pin/thread rights when those capabilities are required. |
+| `send_message` | Deliver text/report payloads to the destination. |
+| `send_file` | Deliver screenshots, HTML/DOM artifacts, manifests, archives, or report files, or return a durable link/reference when direct file transfer is unsupported. |
+| `pin_message` | Pin when policy requires it and the channel supports pinning; otherwise return `not_supported`. |
+| `read_back` | Verify the delivered item exists at the expected destination and matches the expected artifact/caption/idempotency key. |
+| `capabilities` | Report supported payloads, size limits, file types, pin/thread support, and verification limits. |
 
-If the project uses another adapter (webhook, email, Slack), apply the same
-contract to that adapter's send/verify calls.
+### Telegram adapter example (not a default)
+
+When Telegram is the selected channel, map the adapter to the connected
+Telegram MCP tools: `telegram-mcp.getMe`, `telegram-mcp.getFullChat`,
+`telegram-mcp.getAdmins`, `telegram-mcp.getParticipants`,
+`telegram-mcp.sendMessage`, `telegram-mcp.sendFile`,
+`telegram-mcp.pinMessage`, `telegram-mcp.unpinMessage`,
+`telegram-mcp.listMessages`, and `telegram-mcp.searchMessages`. For any other
+selected channel, use that channel's connected MCP/CLI/API tools and record
+their exact names. Do not hardcode Telegram tools into route code when another
+channel is selected.
 
 ## Destination policy
 
-Resolve destinations from policy every time; never hardcode a chat id in
+Resolve destinations from policy every time; never hardcode a destination in
 route code when config can supply it.
 
 ```json
 {
-  "allowed": ["-100..."],
-  "forbidden": ["-100..."],
+  "channel": "selected-channel-id",
+  "adapter": "connected-adapter-name",
+  "destination": "resolved-destination-reference",
+  "allowed": ["destination-a"],
+  "forbidden": ["destination-b"],
   "pin_policy": "pin_each_final_failure",
-  "success_evidence": ["post_login_screenshot", "objective_screenshot", "report"],
+  "success_evidence": [
+    "full_rea_capture",
+    "html",
+    "innerHTML",
+    "outerHTML",
+    "visible_text",
+    "page_evidence",
+    "accessibility_tree",
+    "screenshots",
+    "telemetry",
+    "report"
+  ],
   "failure_notice": {"enabled": true, "fields": ["target", "account_id", "attempts", "reason"]},
-  "retry_cap": 2
+  "retry_cap": 2,
+  "packaging": "archive_or_manifest_per_channel_capabilities"
 }
 ```
 
@@ -96,30 +199,40 @@ Rules:
 
 - Intersect configured destinations with `allowed`; subtract `forbidden`
   unconditionally.
-- If the intersection is empty, fail closed and report `no_approved_destination`.
-- Verify the sending account/bot is a member/admin with send/pin rights before
-  bulk delivery; if missing rights, report the exact permission gap.
-- Keep public and private destinations distinct in config; a forbidden chat
-  must never be used as a fallback.
+- If the intersection is empty, fail closed and report
+  `no_approved_destination`.
+- Verify the sending identity has the required permissions before bulk
+  delivery; if missing rights, report the exact permission gap.
+- Keep public and private destinations distinct in config; a forbidden
+  destination must never be used as a fallback.
+- If the channel cannot carry full artifacts, deliver a compact report plus a
+  durable artifact location/link and record `artifact_transfer: link_only` or
+  `report_only`; never claim the full bundle was attached when it was not.
 
 ## Delivery flows
 
 ### Success evidence
 
-1. Collect artifacts from the successful run:
-   - `mcp_uc_screenshot` post-login and objective screenshots;
-   - `mcp_uc_capture_page_evidence` summary;
-   - `mcp_uc_export_telemetry` reference;
-   - route report with target/account reference, result, and timestamps.
+1. Collect the complete evidence bundle from the successful run:
+   - full REA capture artifacts: `html`, `innerHTML`, `outerHTML`, visible
+     text, forms, storage key names, resource hosts, REA selectors, passive
+     anti-bot verdict, post-login verdict, live selector map, accessibility
+     tree, viewport/full-page screenshots, telemetry, navigation trace, and
+     replay manifest;
+   - route report with target/account reference, result, timestamps, and
+     delivery contract.
 2. Redact secrets; mask credential labels (for example first characters of
-   username plus domain, never password).
-3. Build captions that identify target, account reference, evidence index, and
-   result without secrets.
-4. Send each evidence file with `telegram-mcp.sendFile` (or adapter send) to
-   every approved destination.
-5. Record returned message ids and statuses in the report.
-6. Verify each message via `listMessages`/`searchMessages` or the adapter's
-   read-back API.
+   username plus domain, never password). Preserve `html`, `innerHTML`, and
+   `outerHTML` as redacted artifacts or redacted manifest entries; never drop
+   them silently.
+3. Build captions/manifests that identify target, account reference, evidence
+   index, channel, and result without secrets.
+4. Package artifacts according to the selected channel's capabilities: direct
+   files, archive plus manifest, object-store links, or report plus durable
+   artifact path. Record exactly what was transferred.
+5. Send through the selected adapter to every approved destination.
+6. Record returned message/item ids, URLs, paths, hashes, and statuses.
+7. Verify each delivery through the adapter's `read_back` operation.
 
 ### Final failure alert
 
@@ -129,23 +242,27 @@ not for retryable pending or infra-backoff attempts.
 1. Build a compact alert:
    `Login failed - target <target> - account #<id> - attempts <n>/<max>`
    followed by `Reason: <classified reason>`.
-2. Send with `telegram-mcp.sendMessage` to every approved destination.
-3. If `pin_policy` includes failure alerts, call `telegram-mcp.pinMessage` for
-   each alert message. Keep prior pins pinned unless policy explicitly says
-   latest-only; never silently unpin.
-4. Verify message exists and pin state via `getFullChat`/`listMessages`.
-5. Store message ids/pin status in the failure event/report.
+2. Send through the selected adapter to every approved destination.
+3. If `pin_policy` includes failure alerts and the adapter supports pinning,
+   pin each alert. Keep prior pins pinned unless policy explicitly says
+   latest-only; never silently unpin. If pinning is unsupported, record
+   `pinned: not_supported`.
+4. Verify the alert exists and pin/thread state through `read_back` or the
+   adapter's equivalent.
+5. Store message/item ids and pin status in the failure event/report.
 
 ### Delivery retry and failure
 
 | Delivery failure | Action |
 | :--- | :--- |
 | Send timeout/network error | Retry up to `retry_cap` with backoff; keep evidence files intact. |
-| Forbidden/blocked chat | Never retry; fail closed and report policy violation. |
-| Bot lacks permission | Report missing send/pin/admin right; do not attempt workaround through forbidden chat. |
-| Pin fails after send | Record partial delivery (`sent=true, pinned=false`) and retry pin only. |
+| Forbidden/blocked destination | Never retry; fail closed and report policy violation. |
+| Missing send/pin permission | Report the exact missing right; do not attempt workaround through a forbidden destination. |
+| Pin fails after send | Record partial delivery (`sent=true, pinned=false`) and retry pin only when supported. |
 | Verification cannot read destination | Report `sent_unverified`; do not claim verified delivery. |
-| Duplicate risk | Use an idempotency key in message/report metadata; check recent messages before resending. |
+| Duplicate risk | Use an idempotency key in message/report metadata; check recent items before resending. |
+| Channel cannot carry full artifacts | Deliver report plus durable artifact link/path; record `artifact_transfer: link_only` or `report_only`. |
+| Missing required evidence artifact | Stop delivery, classify `evidence_incomplete`, and return to capture/route step; never deliver screenshot-only evidence as a complete bundle. |
 
 ## Delivery result contract
 
@@ -154,10 +271,16 @@ Return a structured result for every evidence bundle:
 ```json
 {
   "delivery_id": "delivery-<run>-<timestamp>",
-  "destination": "-100...",
+  "channel": "selected-channel-id",
+  "adapter": "connected-adapter-name",
+  "destination": "resolved-destination-reference",
   "kind": "success_evidence|failure_alert",
-  "sent": [{"file": "post_login.png", "message_id": 123, "ok": true}],
-  "pinned": [{"message_id": 124, "ok": true}],
+  "artifact_transfer": "full|archive|link_only|report_only",
+  "sent": [
+    {"artifact": "manifest.json", "item_id": "123", "ok": true},
+    {"artifact": "post_login.html", "item_id": "124", "ok": true}
+  ],
+  "pinned": [{"item_id": "125", "ok": true}],
   "verified": true,
   "error": null,
   "redaction_checked": true
@@ -166,9 +289,20 @@ Return a structured result for every evidence bundle:
 
 ## Verification and completion
 
+- The selected channel and destination are recorded from environment/config or
+  an explicit request; the interactive menu was used only as a fallback when
+  no configuration existed and a human was present.
+- Unattended runs with no configured channel record `delivery_unconfigured`
+  instead of blocking on input.
 - Every approved destination has a delivery record.
-- Every sent message/photo is verified or explicitly marked unverified.
-- Required pins are verified; no unintended unpin occurred.
+- Every sent item/file/link is verified or explicitly marked unverified.
+- Full REA evidence (`html`, `innerHTML`, `outerHTML`, visible text, page
+  evidence, accessibility tree, screenshots, telemetry) is delivered or its
+  durable location is recorded; screenshot-only delivery is not reported as
+  complete evidence.
+- Required pins are verified or explicitly marked `not_supported`; no
+  unintended unpin occurred.
 - No forbidden destination received anything.
 - No secret appears in captions, filenames, logs, or reports.
-- Evidence artifacts remain available at their recorded paths for audit.
+- Evidence artifacts remain available at their recorded paths or durable
+  locations for audit.

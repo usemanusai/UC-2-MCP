@@ -1,6 +1,6 @@
 ---
 name: autonomous-rea-full-capture
-description: "Use this skill whenever the user asks to export the full live capture from the REA Chrome Extension during web navigation and exploration, including all possible captures when authenticated/logged in: selectors, snapshots, anti-bot verdicts, accessibility trees, screenshots, telemetry, navigation graph, and replayable evidence bundles. It drives UC-2-MCP across every visited and logged-in route, preserves raw and normalized data, verifies completeness, redacts secrets, and reports REA-only fields honestly."
+description: "Use this skill whenever the user asks to export the full live capture from the REA Chrome Extension during web navigation and exploration, including all possible captures when authenticated/logged in: HTML, innerHTML, outerHTML, visible text, forms, selectors, snapshots, anti-bot verdicts, accessibility trees, screenshots, telemetry, navigation graph, and replayable evidence bundles. It drives UC-2-MCP across every visited and logged-in route, preserves raw and normalized data, verifies completeness, redacts secrets, reports REA-only fields honestly, and hands bundles to channel-agnostic delivery when requested."
 metadata:
   mcps: uc
 ---
@@ -48,10 +48,11 @@ single-page screenshot task. The skill must:
 | :--- | :--- | :--- |
 | Target set | Yes | One URL/domain, list, CSV, or target batch. Normalize and deduplicate. |
 | Authentication | When capturing logged-in pages | Use supplied session/credentials or configured credential source. If authentication fails, record the exact auth outcome; do not fabricate logged-in pages. |
-| Exploration scope | Optional | Routes/pages/actions to include; default is full reachable navigation graph from entry through post-login, including menus, account pages, settings, billing/cost centers, API-key pages, exports, and linked application routes. |
+| Exploration scope | Optional | Routes/pages/actions to include; default is full reachable navigation graph from entry through post-login, including menus, account pages, settings, billing, API-key pages, exports, and linked application routes. |
 | Egress/identity policy | Optional | Use isolated identity and configured egress; record binding and verification. |
 | Redaction policy | Required | Rules for passwords, tokens, cookies, authorization headers, personal identifiers, storage values, and secret-bearing fields. |
-| Output location | Required | Directory for raw responses, screenshots, normalized records, manifest, hashes, and replay index. |
+| Output location | Required | Directory for raw responses, HTML/DOM artifacts, screenshots, normalized records, manifest, hashes, and replay index. |
+| Capture configuration | Optional | Environment variables `UC_EVIDENCE_CAPTURE_MODE` (default `full_rea`), `UC_EVIDENCE_INCLUDE_HTML` (default `true`), `UC_EVIDENCE_INCLUDE_TEXT` (default `true`), `UC_EVIDENCE_INCLUDE_ACCESSIBILITY` (default `true`), `UC_EVIDENCE_INCLUDE_SCREENSHOTS` (default `true`), `UC_EVIDENCE_INCLUDE_TELEMETRY` (default `true`), and `UC_EVIDENCE_MAX_HTML_BYTES`. |
 
 ## UC-2-MCP tool map
 
@@ -64,7 +65,7 @@ single-page screenshot task. The skill must:
 | `mcp_uc_browser_launch` | Launch isolated Chrome with the REA extension loaded/configured; record extension IDs and launch metadata. |
 | `mcp_uc_browser_stealth` | Apply stealth policy when the target requires it. |
 | `mcp_uc_navigate` | Traverse entry, login, redirect, and authenticated routes. |
-| `mcp_uc_capture_page_evidence` | Capture REA six-strategy selectors, passive anti-bot verdict, snapshot (`innerHTML`, `outerHTML`, visible text, forms, storage key names, resource hosts), post-login verdict, and REA live selector map. |
+| `mcp_uc_capture_page_evidence` | Capture REA six-strategy selectors, passive anti-bot verdict, snapshot (`html`, `innerHTML`, `outerHTML`, visible text, forms, storage key names, resource hosts), post-login verdict, and REA live selector map. Always set `include_snapshot: true`, `include_html: true`, and `include_text: true`. |
 | `mcp_uc_extract_accessibility_tree` | Capture the full accessibility node graph for each state. |
 | `mcp_uc_locate_element` | Resolve interactive elements and frames during exploration; record selector tiers and frame paths. |
 | `mcp_uc_interact_human` | Perform human-shaped clicks/typing/scrolls to explore menus, dialogs, tabs, and authenticated routes. |
@@ -101,13 +102,14 @@ single-page screenshot task. The skill must:
 
 1. `mcp_uc_navigate` to the entry URL. Record the final URL, title, redirect
    chain, and page state.
-2. `mcp_uc_capture_page_evidence` with snapshot enabled and
+2. `mcp_uc_capture_page_evidence` with `include_snapshot: true`,
+   `include_html: true`, and `include_text: true` plus
    `mcp_uc_extract_accessibility_tree` to discover links, menus, buttons,
    dialogs, tabs, forms, iframes, and navigation landmarks.
 3. Explore every non-destructive path reachable from the entry surface:
    login steps, SSO/OAuth redirects, challenge pages, post-login landing,
-   account/dashboard pages, menus, settings, billing/cost center, API keys,
-   exports, help/support, and any objective-specific pages.
+   account/dashboard pages, menus, settings, billing, API keys, exports,
+   help/support, and any objective-specific pages.
 4. Use `mcp_uc_locate_element` to resolve candidate navigation controls across
    selector tiers and frame paths; use `mcp_uc_interact_human` to click/type/
    scroll through the UI with human-shaped input.
@@ -132,7 +134,7 @@ For every captured page/state, collect all available fields:
 | :--- | :--- |
 | Identity/provenance | capture id, target, URL, title, timestamp, session id, profile reference, egress binding reference, route edge/action, REA version. |
 | REA evidence | six-strategy selectors, live selector map, passive anti-bot verdict, post-login verdict, solver identifier, fallback reason when not REA. |
-| DOM snapshot | `innerHTML`, `outerHTML`, visible text, every form and field, storage key names, resource hosts, frame paths. |
+| DOM snapshot | `html` (full document HTML), `innerHTML`, `outerHTML` (including frame/document roots), visible text, every form and field, storage key names, resource hosts, frame paths, `html_sha256`, `html_truncated`. |
 | Accessibility | full accessibility node graph with parent links and depth. |
 | Visual | viewport screenshot and full-page screenshot; capture key states before and after interactions. |
 | Interaction trace | action, selector/tier, coordinates when used, timing, resulting URL/state, success/failure. |
@@ -142,7 +144,10 @@ For every captured page/state, collect all available fields:
 
 Every captured state must be complete for the fields available on that page. If
 a field is unavailable, record the reason and the tool output that proved it
-unavailable.
+unavailable. If `html_truncated` is true or `html`/`innerHTML`/`outerHTML` is
+missing because of a capture cap, raise `max_html_bytes` or re-capture until
+the artifact is complete; if the target still prevents capture, record the
+exact cap/error. Never substitute a screenshot for missing HTML/DOM data.
 
 ## Phase 4 - Normalize, redact, and export
 
@@ -176,6 +181,8 @@ The exported bundle must contain:
   provenance;
 - `edges` records for navigation/interaction transitions;
 - `raw/` directory with unmodified redacted tool responses;
+- `dom/` directory with per-state `html`, `innerHTML`, `outerHTML`, visible
+  text, forms, storage key names, and resource hosts;
 - `screenshots/` directory with viewport and full-page images;
 - `accessibility/` directory with node graphs;
 - `telemetry/` directory with JSON/CSV exports;
@@ -193,6 +200,8 @@ The exported bundle must contain:
 | Page never stabilizes | Re-capture with waits; record timeout/dynamic-state reason and screenshot; do not mark complete. |
 | Navigation link/control missing | Re-read accessibility tree/snapshot; try alternative selector tiers; record unreachable state with reason. |
 | Telemetry export fails | Retry; record failure path; keep raw tool outputs; do not omit telemetry silently. |
+| HTML truncated or missing | Raise `max_html_bytes`/limits or re-capture; record `html_truncated`/`html_sha256`; never replace HTML with screenshot-only evidence. |
+| Delivery channel missing | Resolve from environment/config first; use the interactive menu only when available; in unattended mode record `delivery_unconfigured` and continue; never default to one channel. |
 | Redaction failure | Stop export, fix redaction, re-export; report affected field paths without values. |
 | Session/profile leak | Close via `mcp_uc_browser_close`; clean profile; reallocate isolated identity. |
 
@@ -203,8 +212,10 @@ Capture is complete only when:
 - REA suite status and version are proven;
 - every reachable state in scope, including logged-in pages, has a capture
   record with required fields or an explicit unavailable reason;
-- every state has selector evidence, snapshot, accessibility tree, viewport
-  screenshot, and full-page screenshot where applicable;
+- every state has selector evidence, full snapshot (`html`, `innerHTML`,
+  `outerHTML`, visible text, forms, storage key names, resource hosts),
+  accessibility tree, viewport screenshot, and full-page screenshot where
+  applicable;
 - navigation graph edges are recorded and replayable;
 - telemetry JSON/CSV is exported;
 - manifest hashes verify and redaction is confirmed;
@@ -215,6 +226,10 @@ Capture is complete only when:
 ## Interop
 
 The exported capture bundle feeds `autonomous-reinforcement-learning`,
-`autonomous-capture-learning-loop`, `autonomous-challenge-forge`, and
-`autonomous-captcha-extension-forge`. Preserve raw evidence and provenance so
-those skills can use it without resimulating or fabricating data.
+`autonomous-capture-learning-loop`, `autonomous-challenge-forge`,
+`autonomous-captcha-extension-forge`, `autonomous-objective-navigator`, and
+`autonomous-evidence-delivery`. Preserve raw evidence and provenance so those
+skills can use it without resimulating or fabricating data. When delivery is
+requested, hand the bundle to `autonomous-evidence-delivery`; resolve the
+channel from environment variables/config first, use the interactive menu only
+as a fallback when available, and never default to one channel.

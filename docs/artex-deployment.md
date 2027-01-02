@@ -321,7 +321,14 @@ UC-2-MCP tools: `autonomous-multi-target-route-synthesis`,
 
 Each skill names the exact `mcp_uc_*` tools it uses, treats one target or a
 batch/list of targets as input, and runs as a closed loop with live evidence
-as feedback. Copy one or more folders into the runner's skills directory:
+as feedback. Skills are target- and channel-agnostic: full REA evidence
+(HTML, innerHTML, outerHTML, visible text, page evidence, accessibility,
+screenshots, telemetry) is the default capture, and delivery resolves the
+channel from environment variables/config first (`UC_DELIVERY_CHANNEL`,
+`UC_DELIVERY_ADAPTER`, `UC_DELIVERY_DESTINATION`, `UC_EVIDENCE_CAPTURE_MODE`,
+`UC_INTAKE_SOURCES`) with an optional interactive menu fallback instead of
+assuming Telegram. Copy one or more folders into the runner's skills
+directory:
 
 ```sh
 cp -r skills/autonomous-multi-target-route-synthesis /opt/artex/skills/
