@@ -1,14 +1,15 @@
 ---
 name: autonomous-self-healing-route
-description: "Use when an existing UC-2-MCP login route starts failing, drifting, or producing inconsistent results. Autonomously inspects live evidence and telemetry, classifies the failure, patches the route or runtime profile, runs an isolated canary, and rolls back if success regresses."
-mcps: uc
+description: "Use this skill whenever an existing UC-2-MCP login route that previously worked starts failing, drifting, or producing intermittent/inconsistent results. Trigger for 'worked yesterday, now fails', 'selector drift', 'route regression', 'stuck on login after changes', 'timeout/flow drift', or 'patch and canary the route'. It reproduces with live evidence, classifies selector/flow/timing/egress/stealth/credential failures, applies the smallest versioned patch, runs an isolated canary, and rolls back on regression. Do not use it to build a new route (use autonomous-multi-target-route-synthesis), forge a brand-new challenge solver (use autonomous-challenge-forge), or 'fix' rejected credentials by rotating identity."
+metadata:
+  mcps: uc
 ---
 
 # Autonomous self-healing route
 
 Repair a failing login route without human triage. The loop is: collect
-evidence → compare against the last known-good run → classify → apply the
-smallest patch → canary → promote or roll back. Healing must preserve unique
+evidence -> compare against the last known-good run -> classify -> apply the
+smallest patch -> canary -> promote or roll back. Healing must preserve unique
 per-account identities and must never disguise a credential rejection as a
 route bug.
 
@@ -147,7 +148,7 @@ Keep the failed patch and its evidence in history; never delete it.
 - Do not retry credentials that were rejected; quarantine them.
 - Close all canary sessions; clean stale profiles according to the project's
   cleanup policy.
-- Record “verified”, “best-effort”, and “unverified” separately in the final
+- Record 'verified', 'best-effort', and 'unverified' separately in the final
   report.
 
 ## Completion criteria

@@ -1,15 +1,16 @@
 ---
 name: autonomous-capture-learning-loop
-description: "Use when browser navigation, challenge interactions, REA captures, screenshots, or telemetry should be turned into a provenance-tagged corpus and used to autonomously improve solver and route strategies. Captures, normalizes, redacts, evaluates, promotes only validated improvements, and rolls back regressions."
-mcps: uc
+description: "Use this skill whenever REA captures, screenshots, navigation traces, challenge outcomes, or UC-2-MCP telemetry should be exported into a provenance-tagged, redacted corpus and used to learn and improve solver or route strategies. Trigger for 'capture export', 'build a learning corpus', 'learn from challenge captures', 'evaluate and promote strategy changes', 'REA full capture', or 'self-improving route with rollback'. It normalizes and redacts samples, extracts features, evaluates candidates, promotes only replay/canary-validated changes, and rolls back regressions; do not use it for one-off route diagnosis (use autonomous-self-healing-route) or initial solver creation alone (use autonomous-challenge-forge)."
+metadata:
+  mcps: uc
 ---
 
 # Autonomous capture learning loop
 
 Convert live UC-2-MCP/REA observations into reusable knowledge and controlled
-strategy improvements. The loop is: capture → normalize/redact → store with
-provenance → extract features → propose strategies → replay/evaluate → live
-canary → promote or quarantine/rollback.
+strategy improvements. The loop is: capture -> normalize/redact -> store with
+provenance -> extract features -> propose strategies -> replay/evaluate -> live
+canary -> promote or quarantine/rollback.
 
 This skill is autonomous but governed: it never rewrites production behavior
 without replay evidence and a canary, and it never learns from secrets or
@@ -172,7 +173,7 @@ Promote a candidate to canary only after offline evaluation passes:
 
 - Cap promoted changes per cycle; one change per experiment where possible.
 - Never use unredacted credentials, cookies, or tokens as training features.
-- Never learn “solve credential rejection” by weakening login checks; label
+- Never learn 'solve credential rejection' by weakening login checks; label
   credential rejections separately and keep them out of route-strategy reward.
 - Never modify production solver/extension code without replay + canary.
 - Record provenance for every model/solver/config version.

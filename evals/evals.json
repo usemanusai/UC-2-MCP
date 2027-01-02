@@ -1,0 +1,252 @@
+{
+  "skill_name": "uc-autonomous-login-bundle",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Build a complete UC-2-MCP login route for these 12 sites in sites.csv, including slider challenges, and iterate until every target passes.",
+      "expected_skill": "autonomous-multi-target-route-synthesis",
+      "expected_output": "A multi-target route build loop that maps every target, derives requirements, builds/canaries per target, and repairs from evidence.",
+      "expectations": [
+        "Treats the input as a target batch rather than one site",
+        "Names mcp_uc_browser_launch, mcp_uc_navigate, mcp_uc_capture_page_evidence, and mcp_uc_locate_element",
+        "Produces per-target route specs and canary evidence"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Generate a from-scratch login automation route for a single site with UC-2-MCP and test it autonomously with no human review.",
+      "expected_skill": "autonomous-multi-target-route-synthesis",
+      "expected_output": "A route synthesis loop that maps the target, builds the route, runs a canary, and iterates without asking the user to choose settings.",
+      "expectations": [
+        "Covers map → build → canary → repair",
+        "Uses exact mcp_uc_* tool names",
+        "Does not ask the user to pick selectors or stealth settings"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Before building the route, inspect these target pages and tell me exactly which fingerprints, stealth, proxy/WARP, captcha solvers, extensions, and timing settings are required.",
+      "expected_skill": "autonomous-capability-audit",
+      "expected_output": "An executable capability profile derived from live UC-2-MCP evidence, plus explicit capability gaps.",
+      "expectations": [
+        "Audits fingerprint, stealth, egress, challenge, extension, and timing needs",
+        "Names mcp_uc_list_solvers, mcp_uc_capture_page_evidence, and mcp_uc_configure_proxy",
+        "Returns executable configuration rather than a human checklist"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Run an autonomous capability audit for a target behind Turnstile and a slider; return executable runtime config and any missing capability gaps.",
+      "expected_skill": "autonomous-capability-audit",
+      "expected_output": "A capability audit report with egress class, challenge policy, solver match, interaction profile, and capability gaps.",
+      "expectations": [
+        "Identifies residential/mobile egress need for Turnstile",
+        "Matches challenge families against mcp_uc_list_solvers",
+        "Lists missing capabilities explicitly"
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "UC-2-MCP resolve_challenge returns unresolved for a new widget on one of our targets; capture evidence, classify the family, forge a solver, replay it, and register it.",
+      "expected_skill": "autonomous-challenge-forge",
+      "expected_output": "A challenge-forging loop that preserves evidence, classifies the family, builds/adapts a solver, replays, registers, and keeps fallback behavior.",
+      "expectations": [
+        "Captures evidence before reloading or closing the session",
+        "Distinguishes challenge failure from credential rejection",
+        "Includes replay, registration, and refresh/retry fallback"
+      ]
+    },
+    {
+      "id": 6,
+      "prompt": "Our slider solver keeps returning F015 on a new variant; build and validate a new solver adapter and keep the refresh/retry fallback.",
+      "expected_skill": "autonomous-challenge-forge",
+      "expected_output": "A solver adaptation loop for the slider variant with verification against the widget verdict and a fallback path.",
+      "expectations": [
+        "Uses mcp_uc_resolve_challenge and mcp_uc_screenshot",
+        "Validates against the success signal instead of assuming solved",
+        "Keeps fallback retry behavior"
+      ]
+    },
+    {
+      "id": 7,
+      "prompt": "The login route that worked yesterday now fails on the email selector and sometimes stays on login; inspect the evidence, patch minimally, canary it, and roll back if it regresses.",
+      "expected_skill": "autonomous-self-healing-route",
+      "expected_output": "A drift diagnosis and minimal patch loop with isolated canary and rollback on regression.",
+      "expectations": [
+        "Compares failing evidence against a known-good baseline",
+        "Classifies selector/flow drift before patching",
+        "Requires canary validation and rollback"
+      ]
+    },
+    {
+      "id": 8,
+      "prompt": "A previously green UC-2-MCP route has intermittent timeout and selector failures; autonomously diagnose and repair it without human triage.",
+      "expected_skill": "autonomous-self-healing-route",
+      "expected_output": "A self-healing loop that reproduces, classifies, patches, canaries, and promotes or reverts.",
+      "expectations": [
+        "Collects live evidence and telemetry",
+        "Separates timing drift from selector drift",
+        "Does not misclassify credential rejection as a route bug"
+      ]
+    },
+    {
+      "id": 9,
+      "prompt": "Allocate unique profiles, fingerprints, and verified residential/WARP egress per account for a 50-account batch, rotate on blocks, and clean up after each attempt.",
+      "expected_skill": "autonomous-identity-egress-lattice",
+      "expected_output": "An identity/egress lease model that allocates, verifies, rotates, and cleans one isolated profile and egress binding per account attempt.",
+      "expectations": [
+        "Enforces one profile/fingerprint/egress binding per account attempt",
+        "Names mcp_uc_seed_session, mcp_uc_browser_launch, mcp_uc_configure_proxy, and mcp_uc_browser_close",
+        "Handles rotation and cleanup"
+      ]
+    },
+    {
+      "id": 10,
+      "prompt": "We suspect profile or fingerprint reuse is contaminating accounts; enforce one identity and egress lease per account attempt and verify before login.",
+      "expected_skill": "autonomous-identity-egress-lattice",
+      "expected_output": "A lease-based identity isolation flow with pre-login verification and quarantine/reallocation on mismatch.",
+      "expectations": [
+        "Detects and prevents profile/session reuse",
+        "Verifies identity and egress before credential submission",
+        "Does not rotate identity to retry rejected credentials"
+      ]
+    },
+    {
+      "id": 11,
+      "prompt": "Export the REA captures, screenshots, and telemetry from this run into a redacted corpus and use it to propose and test improved solver and timing strategies with rollback.",
+      "expected_skill": "autonomous-capture-learning-loop",
+      "expected_output": "A capture → normalize/redact → evaluate → canary → promote/rollback learning loop with provenance.",
+      "expectations": [
+        "Defines a provenance-tagged capture schema",
+        "Redacts secrets before storing samples",
+        "Requires replay/canary before promotion and supports rollback"
+      ]
+    },
+    {
+      "id": 12,
+      "prompt": "Build an autonomous learning loop that learns from challenge captures and promotes only canary-validated strategy changes.",
+      "expected_skill": "autonomous-capture-learning-loop",
+      "expected_output": "A governed learning loop that extracts features, evaluates candidates, and promotes only validated improvements.",
+      "expectations": [
+        "Includes provenance, evaluation, and rollback",
+        "Names mcp_uc_capture_page_evidence, mcp_uc_screenshot, and mcp_uc_export_telemetry",
+        "Rejects uncontrolled self-modification"
+      ]
+    },
+    {
+      "id": 13,
+      "prompt": "After login, automatically navigate to the billing/cost center page, extract the balance, verify it, and capture screenshot proof.",
+      "expected_skill": "autonomous-objective-navigator",
+      "expected_output": "A post-login navigation loop that discovers the target page, verifies the objective predicate, extracts the requested value, and captures evidence.",
+      "expectations": [
+        "Confirms authenticated state first",
+        "Defines an observable success predicate",
+        "Captures screenshot/page evidence and closes cleanly"
+      ]
+    },
+    {
+      "id": 14,
+      "prompt": "Login succeeds but the route stops at the dashboard; make it find and reach the API keys page and verify the state.",
+      "expected_skill": "autonomous-objective-navigator",
+      "expected_output": "A post-login path discovery and verification flow that reaches the API keys page and records proof.",
+      "expectations": [
+        "Discovers candidate paths from navigation/accessibility evidence",
+        "Handles modals/challenges on the way",
+        "Verifies the objective from observable state"
+      ]
+    },
+    {
+      "id": 15,
+      "prompt": "Run 200 accounts through the route 24/7 with a durable queue, retries and backoff, watchdogs, crash recovery, and no manual restarts.",
+      "expected_skill": "autonomous-bulk-scheduler",
+      "expected_output": "A self-running scheduler with durable claims, attempt accounting, backoff, heartbeat/watchdog recovery, and cleanup.",
+      "expectations": [
+        "Defines durable queue states and atomic claims",
+        "Separates credential attempts from infra retries",
+        "Includes heartbeat, stale-claim recovery, and process isolation"
+      ]
+    },
+    {
+      "id": 16,
+      "prompt": "Our batch worker keeps getting stuck on timeouts and stale claims; implement a self-recovering scheduler loop.",
+      "expected_skill": "autonomous-bulk-scheduler",
+      "expected_output": "A recovery-focused scheduler design that times out stuck attempts, recovers stale claims, cleans sessions, and backs off.",
+      "expectations": [
+        "Handles child-process timeouts and stale claims",
+        "Cleans orphaned sessions via mcp_uc_browser_close",
+        "Does not consume credential attempts for infra failures"
+      ]
+    },
+    {
+      "id": 17,
+      "prompt": "Send post-login screenshots and failure alerts to the approved private Telegram group, pin every final failure, verify delivery, and never send to the public group.",
+      "expected_skill": "autonomous-evidence-delivery",
+      "expected_output": "A verified delivery flow with destination allow-listing, failure-alert pinning, landed-state verification, and forbidden-chat blocking.",
+      "expectations": [
+        "Hard-blocks forbidden destinations",
+        "Pins final failure notices according to policy",
+        "Verifies messages/pins via Telegram MCP and redacts secrets"
+      ]
+    },
+    {
+      "id": 18,
+      "prompt": "Our route results need reliable Telegram delivery with destination allow-lists, retries, and landed-state verification via Telegram MCP.",
+      "expected_skill": "autonomous-evidence-delivery",
+      "expected_output": "A delivery adapter contract with allow-listed destinations, retry cap, verification, and structured delivery results.",
+      "expectations": [
+        "Names Telegram MCP send/verify tools",
+        "Handles partial failures such as pin failure after send",
+        "Records delivery result per destination"
+      ]
+    },
+    {
+      "id": 19,
+      "prompt": "Ingest credentials from Telegram messages and Postgres, normalize and dedupe them, validate with UC-2-MCP, quarantine rejects, and queue them with checkpoints.",
+      "expected_skill": "autonomous-credential-intake",
+      "expected_output": "An idempotent intake pipeline with source adapters, normalization, dedupe, masked logging, validation, quarantine, and checkpoints.",
+      "expectations": [
+        "Separates source errors, malformed rows, rejects, and duplicates",
+        "Never deletes source data or logs raw credentials",
+        "Uses isolated UC-2-MCP validation with checkpoints"
+      ]
+    },
+    {
+      "id": 20,
+      "prompt": "Build the autonomous credential intake pipeline with secret masking and idempotent checkpoints.",
+      "expected_skill": "autonomous-credential-intake",
+      "expected_output": "A credential intake design covering source discovery, parsing, dedupe, masking, queue insertion, and quarantine reporting.",
+      "expectations": [
+        "Defines supported combo formats and normalization",
+        "Masks credentials in all reports/logs",
+        "Maintains per-source checkpoints and dedupe keys"
+      ]
+    },
+    {
+      "id": 21,
+      "prompt": "Refactor our Rust MCP transport to support WebSockets and add integration tests.",
+      "expected_skill": "none",
+      "expected_output": "No skill triggers; this is a Rust transport refactor outside the login-route skill bundle.",
+      "expectations": [
+        "Does not trigger a login-route skill"
+      ]
+    },
+    {
+      "id": 22,
+      "prompt": "Summarize this PDF into five bullet points.",
+      "expected_skill": "none",
+      "expected_output": "No skill triggers; this is unrelated to UC-2-MCP login automation.",
+      "expectations": [
+        "Does not trigger a login-route skill"
+      ]
+    },
+    {
+      "id": 23,
+      "prompt": "Write unit tests for the SQLite telemetry ledger.",
+      "expected_skill": "none",
+      "expected_output": "No skill triggers; this is a focused code test task, not a route-building or operations workflow.",
+      "expectations": [
+        "Does not trigger a login-route skill"
+      ]
+    }
+  ]
+}

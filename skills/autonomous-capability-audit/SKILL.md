@@ -1,7 +1,8 @@
 ---
 name: autonomous-capability-audit
-description: "Use when a target's login flow, anti-bot surface, challenge families, fingerprint needs, egress requirements, extension configuration, or interaction timing must be determined automatically. Converts live UC-2-MCP evidence into executable runtime configuration and a list of missing capabilities, without asking a human to choose settings."
-mcps: uc
+description: "Use this skill whenever a target's login surface, anti-bot posture, CAPTCHA families, fingerprint/stealth needs, egress requirements, browser extensions, or interaction timing must be audited and turned into executable runtime configuration before or alongside route work. Trigger for 'capability audit', 'what do we need for this site', 'which proxy/fingerprint/solver/extensions/timing', pre-flight target analysis, or capability-gap discovery. It must inspect live evidence with UC-2-MCP tools and return a machine-readable profile plus explicit unknowns; do not use it to build the full route (use autonomous-multi-target-route-synthesis), repair a failing route (use autonomous-self-healing-route), or forge a specific new solver (use autonomous-challenge-forge)."
+metadata:
+  mcps: uc
 ---
 
 # Autonomous capability audit
@@ -145,7 +146,7 @@ For each observed or likely challenge family:
    `autonomous-challenge-forge`; record the captured evidence needed for
    forging.
 
-Never treat a slider or widget “solved” signal as login success; the route
+Never treat a slider or widget 'solved' signal as login success; the route
 must still observe its post-login predicate.
 
 ### 6. Derive extension and configuration policy
@@ -165,7 +166,7 @@ must still observe its post-login predicate.
 From tool telemetry and page behavior, produce a profile:
 
 - `typing`: inter-key timing model, WPM range, correction/pause behavior.
-- `click`: Bézier/Langevin cursor path settings, pre-click hover/pause.
+- `click`: Bezier/Langevin cursor path settings, pre-click hover/pause.
 - `scroll`: fBm scrolling behavior and step size.
 - `waits`: navigation readiness, selector wait, post-click settle, redirect
   wait, post-challenge wait, and per-tool timeout.

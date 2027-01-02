@@ -1,7 +1,8 @@
 ---
 name: autonomous-identity-egress-lattice
-description: "Use when running one or many accounts/targets through UC-2-MCP and the run needs unique browser identities, isolated profiles, verified fingerprints, and controlled proxy/WARP/residential egress with zero manual allocation. Handles identity leases, egress binding, rotation, verification, and cleanup."
-mcps: uc
+description: "Use this skill whenever one or many accounts/targets must run through UC-2-MCP with strict identity isolation: unique browser profiles/sessions, per-profile fingerprints, verified proxy/WARP/residential egress, rotation on blocks, and cleanup after each attempt. Trigger for 'allocate unique fingerprints/profiles', 'proxy/WARP/residential egress per account', 'profile reuse contamination', 'identity lease', 'rotate egress', or 'verify egress before login'. It allocates, verifies, quarantines, and cleans identity/egress leases with zero manual allocation; do not use it for route logic, challenge solving, or credential validation decisions."
+metadata:
+  mcps: uc
 ---
 
 # Autonomous identity and egress lattice

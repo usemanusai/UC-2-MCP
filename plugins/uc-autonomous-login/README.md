@@ -35,8 +35,8 @@ can be installed as one plugin.
   GitHub repository, or `tools.plugin.save` on the folder). The manifest
   `plugin.json` exposes the ten skills under the plugin's Skills list.
 - **ARTEX/other skill runners:** copy the desired `skills/<name>/` folders
-  into the runner's skills directory; every skill declares `mcps: uc` and names
-  the exact UC-2-MCP tools it uses.
+  into the runner's skills directory; every skill declares `mcps: uc` under
+  `metadata` and names the exact UC-2-MCP tools it uses.
 
 ## Orchestration
 

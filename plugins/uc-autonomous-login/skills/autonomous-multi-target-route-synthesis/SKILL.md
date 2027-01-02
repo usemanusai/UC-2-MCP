@@ -1,15 +1,16 @@
 ---
 name: autonomous-multi-target-route-synthesis
-description: "Use when asked to build, generate, or repair a complete automated login route with UC-2-MCP for one target, a list of domains or URLs, or target+credential batches. Autonomously maps each target, audits requirements, synthesizes and tests the route, and iterates from evidence with no human review between steps."
-mcps: uc
+description: "Use this skill whenever the task is to create or generate a complete UC-2-MCP login route from scratch for one target or a batch/list of targets (domains, URLs, CSV rows, or target+credential pairs). It maps every target, audits requirements, synthesizes executable route code, runs canaries, and repairs the route from live evidence with no human review between steps. Trigger for 'build/generate/create a login route', 'full login route', multi-site route generation, or first-time route setup; do not use for repairing a previously working route (use autonomous-self-healing-route) or for auditing requirements alone (use autonomous-capability-audit)."
+metadata:
+  mcps: uc
 ---
 
 # Autonomous multi-target route synthesis
 
 Build a complete, verified login route for **one or many targets** using the
-UC-2-MCP server. The skill is a closed control loop: normalize targets → map
-each target → derive requirements → synthesize the route → run a canary →
-read the evidence → repair the route → repeat until every target in the batch
+UC-2-MCP server. The skill is a closed control loop: normalize targets -> map
+each target -> derive requirements -> synthesize the route -> run a canary ->
+read the evidence -> repair the route -> repeat until every target in the batch
 passes or reaches a classified, non-retryable blocker.
 
 This is an autonomous agent procedure. Do not ask a human to choose selectors,
@@ -108,7 +109,7 @@ For each target:
 
 ## Closed-loop procedure
 
-### Phase 1 — Batch intake and grouping
+### Phase 1 - Batch intake and grouping
 
 1. Parse the target set from URLs, domains, files, or credential rows.
 2. Deduplicate by normalized hostname + entry path; preserve credential-target
@@ -117,7 +118,7 @@ For each target:
    every target independently addressable.
 4. Create a batch record with target ids and statuses.
 
-### Phase 2 — Per-target reconnaissance
+### Phase 2 - Per-target reconnaissance
 
 For each target, with an isolated profile and egress:
 
@@ -136,7 +137,7 @@ For each target, with an isolated profile and egress:
 Do not fill gaps with guesses when a tool can answer; if the page is blank,
 still loading, or redirecting, wait/re-navigate and capture again.
 
-### Phase 3 — Autonomous capability audit
+### Phase 3 - Autonomous capability audit
 
 Call the `autonomous-capability-audit` skill for each distinct target/template.
 It must return executable runtime requirements: fingerprint/stealth policy,
@@ -144,7 +145,7 @@ egress class and bypass hosts, challenge policy and solver family, extension
 configuration, interaction/timing profile, and unknowns that require
 `autonomous-challenge-forge` or the learning loop.
 
-### Phase 4 — Route synthesis
+### Phase 4 - Route synthesis
 
 Emit a route spec that contains, at minimum:
 
@@ -164,28 +165,28 @@ Generate executable route code in the host project's existing conventions.
 Keep credentials in the configured secret source, never in generated source or
 evidence.
 
-### Phase 5 — Canary execution
+### Phase 5 - Canary execution
 
 Run the route on one target/account at a time through the UC-2-MCP tools.
 Record every tool result, report, screenshot, and telemetry export. A canary
 passes only when the success predicate is observed and the evidence is stored
 without secrets.
 
-### Phase 6 — Evidence-driven repair
+### Phase 6 - Evidence-driven repair
 
 On canary failure:
 
 1. Read the report, last screenshot, page evidence, accessibility tree, and
    telemetry.
 2. Classify the failure:
-   - selector/flow drift → repair steps or selector tiers;
-   - challenge unsolved → hand to `autonomous-challenge-forge`;
-   - credential rejected → mark that credential invalid; do not weaken the
-     route to “fix” it;
-   - egress/risk block → change egress/cooldown via identity-egress rules;
-   - post-login predicate missing → inspect the actual authenticated page and
+   - selector/flow drift -> repair steps or selector tiers;
+   - challenge unsolved -> hand to `autonomous-challenge-forge`;
+   - credential rejected -> mark that credential invalid; do not weaken the
+     route to 'fix' it;
+   - egress/risk block -> change egress/cooldown via identity-egress rules;
+   - post-login predicate missing -> inspect the actual authenticated page and
      update the predicate or hand to `autonomous-objective-navigator`;
-   - infrastructure/timeout → retry with backoff without consuming a
+   - infrastructure/timeout -> retry with backoff without consuming a
      credential attempt.
 3. Apply the smallest change to the route spec.
 4. Re-run the canary with a fresh isolated profile.
@@ -245,7 +246,7 @@ The batch is complete only when:
 - every target has a terminal status and a route spec version;
 - every passing target has a canary report with login success evidence and no
   secret leakage;
-- every failed target has a classified reason (not “unknown”);
+- every failed target has a classified reason (not 'unknown');
 - all sessions are closed and profiles cleaned;
 - the batch report lists per-target route version, evidence paths, attempts,
   and remaining external blockers.

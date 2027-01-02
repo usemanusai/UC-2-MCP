@@ -1,7 +1,8 @@
 ---
 name: autonomous-objective-navigator
-description: "Use after authentication succeeds when the real goal is a post-login page, data extraction, account action, or business state rather than login itself. Autonomously discovers the target state, navigates to it, handles modals/challenges, verifies the objective, and captures proof."
-mcps: uc
+description: "Use this skill whenever authentication succeeds but the real goal is post-login: reaching a specific page/state (account, billing, cost center, API keys, settings, export), extracting data, or completing an authorized account action. Trigger for 'after login navigate to...', 'extract from the account page', 'reach the cost center/billing page', 'login works but route stops at dashboard', or 'verify the post-login objective'. It confirms authentication, discovers and ranks paths, handles modals/challenges, verifies an observable predicate, extracts declared fields, and captures proof; do not use it for the login flow itself (use autonomous-multi-target-route-synthesis) or route failure repair (use autonomous-self-healing-route)."
+metadata:
+  mcps: uc
 ---
 
 # Autonomous objective navigator
@@ -12,7 +13,7 @@ objective (account page, billing/cost center, API keys, settings, data export,
 etc.), navigate there, verify the observable goal state, capture evidence,
 and retry alternate paths when the expected state is missing.
 
-The objective must be expressed as an observable predicate. “Logged in” is
+The objective must be expressed as an observable predicate. 'Logged in' is
 not enough when the task asks for a specific page or data.
 
 ## Non-negotiable rules
@@ -115,9 +116,9 @@ For each candidate path:
 1. `mcp_uc_navigate` or `mcp_uc_interact_human`.
 2. Wait for readiness; re-capture page evidence after navigation.
 3. Handle interstitials/modals/challenges:
-   - modal/dialog → inspect accessibility tree and click the relevant control;
-   - new challenge → `mcp_uc_resolve_challenge` and re-check;
-   - redirect loop/error → record and try next path.
+   - modal/dialog -> inspect accessibility tree and click the relevant control;
+   - new challenge -> `mcp_uc_resolve_challenge` and re-check;
+   - redirect loop/error -> record and try next path.
 4. Check the success predicate. If not met, extract newly discovered links and
    update the candidate set.
 5. Stop when predicate passes or candidate paths are exhausted.

@@ -1,14 +1,15 @@
 ---
 name: autonomous-challenge-forge
-description: "Use when UC-2-MCP encounters an unseen, unsupported, or repeatedly failing CAPTCHA/challenge during an authorized automation. Autonomously captures full challenge evidence, classifies the family, creates or adapts a solver, replays it, registers it, and falls back to refresh/retry when solving still fails."
-mcps: uc
+description: "Use this skill whenever UC-2-MCP hits an unseen, unsupported, or repeatedly failing CAPTCHA/challenge during an authorized login automation: resolve_challenge returns unresolved, a widget/slider/verdict code keeps failing, a new challenge family appears, or the solver registry lacks coverage. Trigger for 'new captcha', 'solve_challenge fails', 'forge/adapt/register a solver', 'F-code/risk-block/verdict failure', or challenge replay/learning. It captures full evidence, classifies the family, builds or adapts a solver, replays and registers it, and keeps refresh/retry fallback; do not use it for ordinary route building, selector drift, or credential rejection after a challenge was cleared."
+metadata:
+  mcps: uc
 ---
 
 # Autonomous challenge forge
 
 Turn an unfamiliar or failing challenge into a known, tested solver path. The
-loop is: detect → preserve evidence → classify → check registry → forge/adapt →
-replay → register → live canary → fallback. It is designed for autonomous
+loop is: detect -> preserve evidence -> classify -> check registry -> forge/adapt ->
+replay -> register -> live canary -> fallback. It is designed for autonomous
 agents: no human decides the challenge type or writes the first solver by hand.
 
 Work only on authorized targets. Never claim a challenge is solved when the
@@ -42,7 +43,7 @@ cookies.
 | `mcp_uc_navigate` | Reload/refresh or return to the target flow for a fresh challenge instance. |
 | `mcp_uc_browser_close` | Close the session after success/failure and preserve evidence paths. |
 
-## Phase 1 — Detect the challenge
+## Phase 1 - Detect the challenge
 
 Trigger this skill when any of these is observed:
 
@@ -58,7 +59,7 @@ Before triggering a forge, always run `mcp_uc_list_solvers` and inspect
 `uncovered_kinds`; use an existing solver whenever it covers the family and
 host.
 
-## Phase 2 — Preserve full evidence
+## Phase 2 - Preserve full evidence
 
 Do not reload or close the session until the evidence is captured. Capture:
 
@@ -75,7 +76,7 @@ Store this as a challenge sample with a provenance id, target host, route id,
 timestamp, and redacted metadata. Never include credentials or tokens in the
 sample.
 
-## Phase 3 — Classify the family
+## Phase 3 - Classify the family
 
 Classify using observed behavior, not only visual appearance:
 
@@ -97,7 +98,7 @@ Record which fields prove success and which prove failure. Distinguish:
 - `egress_block`: risk/ASN block without a puzzle;
 - `infra_error`: missing dependency, timeout, or browser failure.
 
-## Phase 4 — Forge or adapt a solver
+## Phase 4 - Forge or adapt a solver
 
 ### If a solver exists but failed
 
@@ -130,7 +131,7 @@ Record which fields prove success and which prove failure. Distinguish:
 6. If forging is not possible in the current environment, record the exact
    capability gap and leave the route on refresh/retry; do not fake a solve.
 
-## Phase 5 — Verify and hand back
+## Phase 5 - Verify and hand back
 
 A challenge is considered solved only when one of these is proven:
 
