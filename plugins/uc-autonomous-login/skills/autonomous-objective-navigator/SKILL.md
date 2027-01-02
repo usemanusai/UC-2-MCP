@@ -1,6 +1,6 @@
 ---
 name: autonomous-objective-navigator
-description: "Use this skill whenever authentication succeeds but the real goal is post-login: reaching a specific page/state (account, billing, cost center, API keys, settings, export), extracting data, or completing an authorized account action. Trigger for 'after login navigate to...', 'extract from the account page', 'reach the cost center/billing page', 'login works but route stops at dashboard', or 'verify the post-login objective'. It confirms authentication, discovers and ranks paths, handles modals/challenges, verifies an observable predicate, extracts declared fields, and captures proof; do not use it for the login flow itself (use autonomous-multi-target-route-synthesis) or route failure repair (use autonomous-self-healing-route)."
+description: "Use this skill whenever authentication succeeds but the real goal is post-login: reaching a specific page/state (account, billing, settings, API keys, export), extracting data, completing an authorized account action, or capturing and delivering post-login evidence. Trigger for 'after login navigate to...', 'capture the post-login page', 'redirect and capture the objective page', 'export HTML/innerHTML/outerHTML', 'login works but route stops at dashboard', or 'verify the post-login objective'. It confirms authentication, discovers and ranks paths, handles modals/challenges, verifies an observable predicate, extracts declared fields, captures the full REA evidence bundle (HTML, innerHTML, outerHTML, visible text, page evidence, accessibility tree, screenshots, telemetry) at the landing and objective states, and delivers through the selected channel; do not use it for the login flow itself (use autonomous-multi-target-route-synthesis) or route failure repair (use autonomous-self-healing-route)."
 metadata:
   mcps: uc
 ---
@@ -9,12 +9,13 @@ metadata:
 
 Complete the post-login objective without a human pointing at links. After
 login, discover the authenticated surface, plan a path to the requested
-objective (account page, billing/cost center, API keys, settings, data export,
-etc.), navigate there, verify the observable goal state, capture evidence,
-and retry alternate paths when the expected state is missing.
+objective (account page, billing, settings, API keys, data export, etc.),
+navigate there, verify the observable goal state, capture the complete REA
+evidence bundle, deliver it through the selected delivery channel, and retry
+alternate paths when the expected state is missing.
 
 The objective must be expressed as an observable predicate. 'Logged in' is
-not enough when the task asks for a specific page or data.
+not enough when the task asks for a specific page, data, or action.
 
 ## Full-execution contract
 
@@ -34,6 +35,18 @@ not enough when the task asks for a specific page or data.
   allows.
 - Verify objective completion from page/DOM/visual evidence; never claim a
   page was reached without proof.
+- Never capture only a screenshot by default. Capture the full REA evidence
+  bundle for the authenticated landing state and the reached objective state,
+  including HTML, innerHTML, outerHTML, visible text, forms, storage key names,
+  resource hosts, REA selectors/verdict/live map, accessibility tree,
+  viewport/full-page screenshots, and telemetry.
+- Never assume a delivery channel. Resolve it from environment variables or
+  project configuration first; use the channel menu only as an optional
+  interactive fallback when nothing is configured and a human is present. In
+  unattended runs with no channel configured, record `delivery_unconfigured`
+  instead of blocking.
+- Never hardcode a target URL, path, site name, or chat destination in the
+  skill logic. Use the declared objective predicate and configured channel.
 - Close sessions when finished.
 
 ## Inputs
@@ -43,46 +56,59 @@ not enough when the task asks for a specific page or data.
 | Authenticated session | Route/session id from login flow; session must already be verified by the login predicate. |
 | Objective | Natural-language goal or structured predicate: target page name/URL pattern, visible text, element selector, extracted fields, or action. |
 | Capability profile | Egress/fingerprint/challenge policy from `autonomous-capability-audit`. |
-| Evidence requirements | Screenshot/report/delivery contract. |
+| Evidence requirements | Full REA capture bundle by default; screenshot-only is allowed only when the caller explicitly requests it. |
+| Delivery channel | Environment variables (`UC_DELIVERY_CHANNEL`, `UC_DELIVERY_ADAPTER`, `UC_DELIVERY_DESTINATION`), project configuration, explicit request, or the optional interactive fallback menu in `autonomous-evidence-delivery`. |
 
 ## Tool map
 
 | Tool | Navigator role |
 | :--- | :--- |
-| `mcp_uc_capture_page_evidence` | Discover post-login verdict, snapshot, links, forms, selectors, storage keys, and page state. |
-| `mcp_uc_extract_accessibility_tree` | Understand navigation landmarks, menus, dialogs, and hidden/ignored nodes. |
+| `mcp_uc_capture_page_evidence` | Discover post-login verdict, selectors, passive anti-bot verdict, live selector map, and page state. Set `include_snapshot: true`, `include_html: true`, and `include_text: true`; the snapshot returns `html`, `innerHTML`, `outerHTML`, visible text, forms, storage key names, and resource hosts. |
+| `mcp_uc_extract_accessibility_tree` | Capture the full accessibility node graph and understand navigation landmarks, menus, dialogs, and hidden/ignored nodes. |
 | `mcp_uc_locate_element` | Resolve candidate links/buttons/fields across frames and selector tiers. |
 | `mcp_uc_interact_human` | Click/type/scroll through navigation, menus, modals, search, and extraction flows. |
 | `mcp_uc_navigate` | Follow direct URLs and redirects when a path is known. |
 | `mcp_uc_resolve_challenge` | Clear a challenge that appears after login or on the objective page. |
-| `mcp_uc_screenshot` | Capture visual proof of the reached objective and extracted state. |
-| `mcp_uc_export_telemetry` | Record navigation steps, timings, and failures. |
+| `mcp_uc_screenshot` | Capture viewport and full-page visual proof of the authenticated landing and reached objective as part of the bundle. |
+| `mcp_uc_export_telemetry` | Record navigation steps, timings, and failures for the capture bundle. |
 | `mcp_uc_list_sessions` | Confirm the session/profile is the intended one before acting. |
 | `mcp_uc_browser_close` | Close the session after the objective or terminal failure. |
 
 ## Objective contract
 
-Before navigating, define the success predicate:
+Before navigating, define the success predicate. Use target-agnostic
+placeholders, never a site-specific path.
 
 ```json
 {
   "objective_id": "obj-<target>-<timestamp>",
-  "goal": "reach-cost-center-and-extract-balance",
+  "goal": "<reach-objective-and-capture-evidence>",
   "success_predicate": {
     "any_of": [
-      {"url_contains": "/account/costCenter"},
-      {"visible_text": "Cost Center"},
-      {"selector": "[data-testid=cost-center]"}
+      {"url_contains": "<objective-path-pattern>"},
+      {"visible_text": "<objective-marker-text>"},
+      {"selector": "[data-testid=<objective-marker>]"}
     ],
     "all_of": [
       {"authenticated": true},
-      {"url_not_contains": "/login"}
+      {"url_not_contains": "<login-path-pattern>"}
     ]
   },
   "extract": [
-    {"name": "balance", "from": "text-or-selector", "selector": null}
+    {"name": "<field-name>", "from": "text-or-selector", "selector": null}
   ],
-  "evidence": ["screenshot", "page_evidence", "telemetry"],
+  "evidence": [
+    "full_rea_capture",
+    "html",
+    "innerHTML",
+    "outerHTML",
+    "visible_text",
+    "page_evidence",
+    "accessibility_tree",
+    "screenshots",
+    "telemetry"
+  ],
+  "delivery": {"channel": "<selected-channel>", "destination": "<approved-destination>"},
   "allowed_actions": ["navigate", "click", "scroll", "type"],
   "forbidden_actions": ["purchase", "delete", "rotate-key"]
 }
@@ -94,20 +120,24 @@ confidence rather than asking a human to pick a selector.
 
 ## Navigation loop
 
-### 1. Confirm authenticated state
+### 1. Confirm authenticated state and capture the landing bundle
 
-- `mcp_uc_capture_page_evidence` with snapshot enabled.
+- `mcp_uc_capture_page_evidence` with `include_snapshot: true`,
+  `include_html: true`, and `include_text: true`.
 - Confirm the post-login verdict and URL/title are not the login page.
 - If still on login/challenge, return to the login route; do not navigate
   from an unauthenticated state.
-- `mcp_uc_screenshot` to record the starting authenticated surface.
+- Capture the full REA landing bundle: `html`, `innerHTML`, `outerHTML`,
+  visible text, forms, storage key names, resource hosts, REA selectors,
+  passive anti-bot verdict, post-login verdict, live selector map,
+  accessibility tree, viewport/full-page screenshots, and telemetry.
+- Do not treat a screenshot as the complete landing capture.
 
 ### 2. Discover paths to the objective
 
 Build a candidate path set from:
 
-1. Direct URL patterns derived from the goal and observed resource hosts
-   (for example account/billing/settings paths).
+1. Direct URL patterns derived from the goal and observed resource hosts.
 2. Navigation links/menu items in the snapshot and accessibility tree.
 3. Search boxes, command palettes, account menus, or help/support links that
    expose the target page.
@@ -131,17 +161,39 @@ For each candidate path:
    update the candidate set.
 5. Stop when predicate passes or candidate paths are exhausted.
 
-### 4. Verify and extract
+### 4. Verify, extract, and capture the objective bundle
 
 - Verify the objective state from at least two signals when possible (URL +
   visible text/selector, or page evidence + screenshot).
 - Run the declared extraction only for fields in the objective contract; keep
   values redacted if sensitive.
-- Capture `mcp_uc_screenshot` (and full-page if useful) and
-  `mcp_uc_capture_page_evidence` for proof.
-- Export telemetry for the navigation trace.
+- Capture the complete REA objective bundle with
+  `mcp_uc_capture_page_evidence` (`include_snapshot: true`,
+  `include_html: true`, `include_text: true`), including `html`, `innerHTML`,
+  `outerHTML`, visible text, forms, storage key names, resource hosts, REA
+  selectors, passive anti-bot verdict, post-login verdict, live selector map,
+  accessibility tree, viewport/full-page screenshots, and telemetry.
+- If `html_truncated` is true or any required HTML field is missing, raise the
+  capture limit or re-capture until the artifact is complete; record the
+  exact reason if the target makes a field unavailable.
+- If the REA bridge falls back to `dom-probe`, record `solver: dom-probe` and
+  the fallback reason; mark REA-only fields unavailable instead of claiming a
+  full REA capture.
 
-### 5. Return result
+### 5. Deliver the captured bundles
+
+- Resolve the delivery channel from environment variables, project
+  configuration, or the user request; if missing and interactive, ask the
+  user-friendly channel menu in `autonomous-evidence-delivery`; if missing and
+  unattended, record `delivery_unconfigured` and continue without blocking.
+- Deliver the authenticated landing bundle and the objective bundle through
+  `autonomous-evidence-delivery` to the approved destination(s).
+- Verify landed state through the channel adapter. If delivery fails or any
+  required artifact is missing, classify `delivery_failed` or
+  `capture_incomplete` and return the work item to the scheduler/retry path;
+  never mark the objective complete on a partial bundle.
+
+### 6. Return result
 
 Return an objective report:
 
@@ -152,7 +204,29 @@ Return an objective report:
   "path_taken": ["..."],
   "predicate_result": {"matched": true, "signals": []},
   "extracted": {},
-  "evidence": {"screenshot": "...", "page_evidence": "...", "telemetry": "..."},
+  "evidence": {
+    "landing_bundle": {
+      "html": "...",
+      "innerHTML": "...",
+      "outerHTML": "...",
+      "visible_text": "...",
+      "page_evidence": "...",
+      "accessibility_tree": "...",
+      "screenshots": ["..."],
+      "telemetry": "..."
+    },
+    "objective_bundle": {
+      "html": "...",
+      "innerHTML": "...",
+      "outerHTML": "...",
+      "visible_text": "...",
+      "page_evidence": "...",
+      "accessibility_tree": "...",
+      "screenshots": ["..."],
+      "telemetry": "..."
+    }
+  },
+  "delivery": {"channel": "...", "destination": "...", "verified": true},
   "attempts": 1,
   "blocker": null
 }
@@ -168,12 +242,22 @@ Return an objective report:
 | `challenge` | Challenge appears post-login | Call `mcp_uc_resolve_challenge`; retry path once. |
 | `ui_drift` | Expected link/selector missing | Re-read snapshot/accessibility tree; update path. |
 | `extraction_mismatch` | Page reached but fields missing | Capture evidence; report partial extraction; try alternate selector. |
+| `capture_incomplete` | Required HTML/innerHTML/outerHTML/page evidence/accessibility/screenshot/telemetry missing or truncated | Raise capture limits or re-capture; if still unavailable, record exact unavailable field; requeue instead of marking success. |
+| `rea_unavailable` | REA bridge falls back to `dom-probe` | Record fallback; mark REA-only fields unavailable; repair extension if full REA capture is required. |
+| `delivery_unconfigured` | No env/config/request channel and run is unattended | Record blocker and artifact paths; do not hang waiting for a human; continue/requeue per policy. |
+| `delivery_failed` | Selected channel cannot send/verify evidence | Record exact adapter/permission error; retry within policy; requeue if delivery is required. |
 | `timeout` | Navigation/tool timeout | Retry once with adjusted wait; then report. |
 
 ## Verification and completion
 
 - Objective predicate is proven by recorded evidence.
+- Both the authenticated landing bundle and objective bundle contain `html`,
+  `innerHTML`, `outerHTML`, visible text, page evidence, accessibility tree,
+  screenshots, and telemetry, or explicitly record why a field is unavailable.
 - Extracted values match the declared contract and contain no accidental
   secrets.
-- Evidence paths are stored and referenced in the final report.
+- Evidence paths/hashes are stored and referenced in the final report.
+- Delivery is verified through the selected channel adapter, or the report
+  explicitly marks `sent_unverified`/`not_delivered`/`delivery_unconfigured`
+  with the exact reason.
 - Session is closed or handed back cleanly to the route/scheduler.

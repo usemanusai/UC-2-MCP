@@ -38,7 +38,7 @@ route bug.
 | Input | Source |
 | :--- | :--- |
 | Route under repair | Route spec/repository version and target set. |
-| Failing evidence | Latest reports, screenshots, `mcp_uc_capture_page_evidence` records, accessibility trees, `mcp_uc_export_telemetry`. |
+| Failing evidence | Latest reports, screenshots, full `mcp_uc_capture_page_evidence` records (`include_snapshot: true`, `include_html: true`, `include_text: true`; HTML, innerHTML, outerHTML, visible text, forms, storage keys, resource hosts), accessibility trees, `mcp_uc_export_telemetry`. |
 | Known-good baseline | Last passing canary report, route version, capability profile, and telemetry slice. |
 | Attempt context | Queue row/attempt count, credential status, egress binding, session id/profile. |
 | Retry policy | Max attempts, cooldown rules, challenge caps, and allowed changes. |
@@ -73,7 +73,8 @@ route bug.
 3. Collect live evidence with a fresh isolated canary profile:
    - `mcp_uc_list_sessions`, `mcp_uc_list_solvers`;
    - `mcp_uc_seed_session`, `mcp_uc_configure_proxy`, `mcp_uc_browser_launch`;
-   - `mcp_uc_navigate`, `mcp_uc_capture_page_evidence` (snapshot),
+   - `mcp_uc_navigate`, `mcp_uc_capture_page_evidence` with
+     `include_snapshot: true`, `include_html: true`, and `include_text: true`,
      `mcp_uc_extract_accessibility_tree`, `mcp_uc_locate_element`,
      `mcp_uc_screenshot`;
    - `mcp_uc_export_telemetry`.
@@ -120,7 +121,9 @@ changes; one failure class per canary iteration.
 
 1. Run the patched route on an isolated canary profile and, where possible, a
    known-good test account/target.
-2. Capture `mcp_uc_screenshot`, `mcp_uc_capture_page_evidence`,
+2. Capture the complete REA bundle: `mcp_uc_capture_page_evidence` with
+   `include_snapshot: true`, `include_html: true`, and `include_text: true`,
+   `mcp_uc_extract_accessibility_tree`, `mcp_uc_screenshot`,
    `mcp_uc_export_telemetry`, and the final success predicate result.
 3. Compare with the last known-good baseline and with a non-patched control
    where available.
