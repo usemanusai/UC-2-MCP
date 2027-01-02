@@ -1,15 +1,16 @@
 ---
 name: autonomous-credential-intake
-description: "Use when login credentials must be discovered, normalized, deduplicated, validated, quarantined, and queued for UC-2-MCP routes without manual copy/paste. Handles source adapters, combo parsing, secret masking, idempotent checkpoints, and autonomous credential validation."
-mcps: uc
+description: "Use this skill whenever login credentials must be discovered, parsed, deduplicated, validated, quarantined, and queued for UC-2-MCP routes without manual copy/paste. Trigger for 'ingest credentials', 'read creds from Telegram/Postgres/CSV', 'normalize/dedupe accounts', 'validate accounts and quarantine rejects', 'secret masking', 'idempotent checkpoints', or 'credential intake pipeline'. It owns source adapters, combo parsing, dedupe keys, masked logging, optional isolated UC-2-MCP validation, quarantine reporting, and per-source checkpoints; do not use it for running the login fleet (use autonomous-bulk-scheduler) or building the login route itself."
+metadata:
+  mcps: uc
 ---
 
 # Autonomous credential intake
 
 Move credentials from configured sources into the scheduler queue with no
-human copy/paste. The loop is: discover sources → read incrementally → parse
-and normalize → deduplicate → mask logs → enqueue → optionally validate with
-UC-2-MCP → quarantine rejected/malformed entries → checkpoint.
+human copy/paste. The loop is: discover sources -> read incrementally -> parse
+and normalize -> deduplicate -> mask logs -> enqueue -> optionally validate with
+UC-2-MCP -> quarantine rejected/malformed entries -> checkpoint.
 
 ## Non-negotiable rules
 
@@ -109,9 +110,9 @@ If validation is enabled before queueing:
 1. For each candidate, allocate an isolated identity/egress via
    `autonomous-identity-egress-lattice`.
 2. Run the target login route with UC-2-MCP tools:
-   `mcp_uc_seed_session` → `mcp_uc_configure_proxy` → `mcp_uc_browser_launch`
-   → `mcp_uc_navigate` → `mcp_uc_interact_human` → challenge tools if needed →
-   `mcp_uc_capture_page_evidence` → `mcp_uc_browser_close`.
+   `mcp_uc_seed_session` -> `mcp_uc_configure_proxy` -> `mcp_uc_browser_launch`
+   -> `mcp_uc_navigate` -> `mcp_uc_interact_human` -> challenge tools if needed ->
+   `mcp_uc_capture_page_evidence` -> `mcp_uc_browser_close`.
 3. Classify:
    - `valid`: authenticated success predicate observed;
    - `rejected`: challenge cleared but login rejected;

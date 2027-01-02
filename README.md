@@ -399,7 +399,8 @@ The ten skills are also bundled as a plugin-ready folder at
 `skills/<name>/SKILL.md` copies). Copy individual folders from `skills/` into
 `.agents/skills/` (or another agent skills directory), or add the plugin folder
 through Settings → MCP & plugins. After editing a canonical skill, run
-`scripts/sync-autonomous-login-bundle.sh` to refresh the bundle. The existing
+`scripts/sync-autonomous-login-bundle.sh` to refresh the bundle. Bundle-level
+trigger eval prompts live in `evals/evals.json`. The existing
 `skills/captcha-vision-solve/` skill remains available for image-grid
 fallbacks.
 

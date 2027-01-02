@@ -1,7 +1,8 @@
 ---
 name: autonomous-bulk-scheduler
-description: "Use when running many accounts or targets through UC-2-MCP continuously or in bulk. Implements a self-running durable queue with claims, isolated attempts, retry/backoff/cooldown, infra-vs-credential classification, heartbeat/watchdog recovery, cleanup, and metrics with no operator intervention."
-mcps: uc
+description: "Use this skill whenever many accounts or targets must run through UC-2-MCP continuously or in bulk with no operator babysitting. Trigger for '24/7 bulk login', 'run 200 accounts', 'durable queue', 'retries/backoff/cooldowns', 'worker stuck on timeouts or stale claims', 'heartbeat/watchdog', 'crash recovery', or 'self-recovering scheduler'. It owns atomic claims, isolated child attempts, credential-vs-infra accounting, cooldown/backoff, session/profile cleanup, heartbeats, and recovery; do not use it for route logic or identity allocation details, which it delegates to the route synthesis and identity/egress skills."
+metadata:
+  mcps: uc
 ---
 
 # Autonomous bulk scheduler
@@ -164,7 +165,7 @@ After each attempt:
 
 ## Retry and cooldown policy
 
-- Credential attempts: default 2–3 attempts per credential, with backoff
+- Credential attempts: default 2-3 attempts per credential, with backoff
   between attempts; after exhaustion mark `failed` and quarantine.
 - Infra attempts: separate counter with higher cap; exponential backoff; risk
   or rate-limit codes trigger a global cooldown and fresh identity/egress for

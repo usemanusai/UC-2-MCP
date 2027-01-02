@@ -1,7 +1,8 @@
 ---
 name: autonomous-evidence-delivery
-description: "Use when UC-2-MCP route results, screenshots, extracted data, or failure alerts must be delivered to approved chat/webhook destinations and verified. Handles destination allow-lists, forbidden chats, evidence formatting, pinning policy, delivery retries, and landed-state verification without leaking secrets."
-mcps: uc
+description: "Use this skill whenever UC-2-MCP route results, screenshots, extracted data, or final-failure alerts must be delivered to approved chat/webhook destinations and verified. Trigger for 'send results/screenshots to Telegram', 'failure alert with pin', 'approved private group', 'forbidden public chat', 'verify delivery/pin', or 'reliable evidence routing'. It enforces destination allow-lists and forbidden-chat blocking, redacts secrets, sends evidence/alerts, pins according to policy, verifies landed/pinned state via Telegram MCP, and records structured delivery results; do not use it for route generation, credential intake, or scheduler recovery."
+metadata:
+  mcps: uc
 ---
 
 # Autonomous evidence delivery
@@ -26,9 +27,9 @@ route messages.
 - Verify landed state (message exists, expected destination, pinned when
   required) before reporting success.
 - Do not spam retries: cap delivery attempts and record failures.
-- Respect pin policy: pin every alert when policy says “pin all”; never
+- Respect pin policy: pin every alert when policy says 'pin all'; never
   auto-unpin a prior pinned message unless policy explicitly requires
-  “latest only.”
+  'latest only.'
 
 ## Inputs
 
@@ -118,7 +119,7 @@ Send only for terminal failures (attempts exhausted / non-retryable class),
 not for retryable pending or infra-backoff attempts.
 
 1. Build a compact alert:
-   `Login failed · target <target> · account #<id> · attempts <n>/<max>`
+   `Login failed - target <target> - account #<id> - attempts <n>/<max>`
    followed by `Reason: <classified reason>`.
 2. Send with `telegram-mcp.sendMessage` to every approved destination.
 3. If `pin_policy` includes failure alerts, call `telegram-mcp.pinMessage` for
