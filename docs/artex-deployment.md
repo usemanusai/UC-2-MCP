@@ -276,9 +276,10 @@ The image ships it only when built with `--build-arg UC_OCR_DEPS=1`, which adds
 The published release image is built with that argument; a local build without
 it returns no reading and the switchboard moves on, so the integration is inert
 rather than broken. `UC_OCR_MODEL_TYPE=lite` opts into RapidOCRLite's bundled
-weights, `UC_OCR_TEXT_SCORE` / `UC_OCR_MIN_PANEL_VOTES` tune the engine and
-judge panel, and `UC_OCR_ADJUDICATE=1` / `UC_OCR_REQUIRE_MODEL=1` opt into the
-adjudication and model-confirmed modes.
+weights, and `UC_OCR_TEXT_SCORE` / `UC_OCR_MIN_PANEL_VOTES` tune the engine and
+judge panel. The adjudication and model-confirmed modes (`UC_OCR_ADJUDICATE`,
+`UC_OCR_REQUIRE_MODEL`, `UC_OCR_CONFIRM_*`) belong to the `uc` CLI's Python
+dispatcher and are not read by this server or its OCR child.
 
 ```sh
 docker build --build-arg UC_OCR_DEPS=1 -t artex-mcp-uc:local .
@@ -555,7 +556,8 @@ The runner profile rejects credential-shaped environment names, so
 `UC_CAPTCHA_API_KEY`, `UC_AI_API_KEY` and friends cannot be set there. That
 leaves the extension resolvers that need no secrets - `raptor-turnstile`,
 `captcha-helper`, `captchax`, `blazcaptcha`, `rea-extractor`,
-`universal-captcha-detector` - plus the in-browser path.
+`inpainting-slider`, `universal-captcha-detector` - plus the in-browser path
+and the local OCR tier.
 
 For the provider API path, pass `api_key` in the `mcp_uc_resolve_challenge`
 call; for a BYOK solver, pass `solver_secrets` in the same call. Both are tool
