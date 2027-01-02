@@ -60,3 +60,37 @@ network failure must not turn a listing call into an error.
 The tool names and input schemas from section 5 of the specification are
 implemented verbatim, with `session_id` added as an optional field on every tool
 that needs a browser.
+
+## Per-profile device fingerprints, egress bypass, and trusted slider input
+
+`mcp_uc_browser_launch` creates or loads `uc-device-fingerprint.json` inside each
+browser profile and applies native CDP overrides (User-Agent, timezone, locale,
+screen/viewport, device scale, hardware concurrency/memory) before the first
+navigation. Fresh profiles get a fresh identity; reusing a profile keeps it.
+`fingerprint_patches`, `fingerprint_webgl`, `fingerprint_canvas`, and
+`fingerprint_audio` override the stealth payload per launch, and
+`mcp_uc_browser_stealth` accepts the same per-patch overrides for post-captcha
+hardening.
+
+The default egress proxy is `socks5://172.17.0.1:40001` (the host WARP SOCKS
+forwarder). `mcp_uc_browser_launch` also accepts `proxy_bypass`, which is joined
+into Chrome's `--proxy-bypass-list`; deployments can bypass hosts that
+must skip the proxy, such as captcha verification hosts blocked by a given
+egress.
+
+For Aliyun slider challenges, `mcp_uc_resolve_challenge` drives the piece with
+real X11 input through `xdotool` XTest when `DISPLAY` is set and `xdotool` is
+available (the container image installs it alongside `Xvfb`), falling back to
+CDP mouse events. The viewport-to-screen mapping is
+calibrated from Chrome window geometry and a cached Chrome UI offset (143 px by
+default), with a pointer probe that refines the offset when the page is
+reachable; if the probe is blocked by an overlay or an unfocused window, the
+geometry offset is used instead. The drag focuses the Chrome window, releases
+any stale button, settles briefly, and then runs the human-shaped track. Both
+the CDP and XTest paths then refine against the exact target piece offset with
+measured-slope feedback up to 24 iterations, using the configured tolerance,
+and restore the best measured sample before releasing; earlier versions
+stopped at a two-pixel residual and carried a target bias piece that could
+leave a drag 2 to 4 px short of the target. Stale X sockets and locks from a
+previous Xvfb are cleaned when a display number is reclaimed, so container
+restarts do not exhaust the 99-114 display range.

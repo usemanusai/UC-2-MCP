@@ -37,7 +37,7 @@ pub const MAX_SESSIONS_ENV: &str = "UC_MCP_MAX_SESSIONS";
 pub const TOOL_TIMEOUT_ENV: &str = "UC_MCP_TOOL_TIMEOUT_SECS";
 
 /// Default ARTEX recording proxy, matching the compose service name.
-pub const DEFAULT_EGRESS_PROXY: &str = "http://artex-egress-proxy:8788";
+pub const DEFAULT_EGRESS_PROXY: &str = "socks5://172.17.0.1:40001";
 
 /// Default concurrent session ceiling.
 pub const DEFAULT_MAX_SESSIONS: usize = 8;

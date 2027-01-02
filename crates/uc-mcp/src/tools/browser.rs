@@ -15,9 +15,11 @@ use serde_json::{json, Value};
 
 use uc_browser::page::AutomationPage;
 use uc_browser::solver_switchboard::{switchboard_arguments, SolverSwitchboard};
-use uc_browser::stealth::{apply_stealth, install_stealth_source, probe_stealth, StealthConfig};
+use uc_browser::stealth::{apply_stealth, install_stealth_source, probe_stealth};
 use uc_browser::tab_monitor::port_open;
-use uc_browser::{find_free_port, launch_with_retries, CdpSession, LaunchOptions, RetryPolicy};
+use uc_browser::{
+    find_free_port, launch_with_retries, CdpSession, DeviceFingerprint, LaunchOptions, RetryPolicy,
+};
 use uc_personas::StealthPersonaGenerator;
 
 use crate::config::ensure_dir;
@@ -62,6 +64,21 @@ pub struct BrowserLaunchArgs {
     /// Seed for the behavioural persona and interaction RNG.
     #[serde(default)]
     pub persona_seed: Option<u64>,
+    /// Override whether the fingerprint stealth payload runs at all.
+    #[serde(default)]
+    pub fingerprint_patches: Option<bool>,
+    /// Override the WebGL vendor/renderer patch.
+    #[serde(default)]
+    pub fingerprint_webgl: Option<bool>,
+    /// Override the canvas noise patch.
+    #[serde(default)]
+    pub fingerprint_canvas: Option<bool>,
+    /// Override the audio noise patch.
+    #[serde(default)]
+    pub fingerprint_audio: Option<bool>,
+    /// Host suffixes that bypass the egress proxy (Chrome --proxy-bypass-list).
+    #[serde(default)]
+    pub proxy_bypass: Vec<String>,
     /// Unpacked extension directories to load.
     #[serde(default)]
     pub extension_dirs: Vec<String>,
@@ -144,11 +161,20 @@ pub struct BrowserStealthArgs {
     /// run this tool after the captcha rather than before it.
     #[serde(default = "default_true")]
     pub apply_patches: bool,
-    /// Host suffixes (e.g. `ipfoxy.com`) that never receive the patches, even
+    /// Host suffixes (e.g. `example.com`) that never receive the patches, even
     /// when `apply_patches` is true. Matching is on the URL host or any parent
-    /// domain, so `app.ipfoxy.com` matches `ipfoxy.com`.
+    /// domain, so `app.example.com` matches `example.com`.
     #[serde(default)]
     pub exclude_hosts: Vec<String>,
+    /// Override the WebGL vendor/renderer noise for this call.
+    #[serde(default)]
+    pub patch_webgl: Option<bool>,
+    /// Override the canvas getImageData/toDataURL noise for this call.
+    #[serde(default)]
+    pub patch_canvas: Option<bool>,
+    /// Override the audio analyser noise for this call.
+    #[serde(default)]
+    pub patch_audio: Option<bool>,
 }
 
 fn default_true() -> bool {
@@ -279,6 +305,11 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
         _ => "Default".to_string(),
     };
 
+    let chrome_version = uc_env::chrome_major_version(&chrome_binary);
+    let chrome_major = chrome_version.clone().unwrap_or_else(|| "158".to_string());
+    let mut fingerprint =
+        DeviceFingerprint::load_or_create(&profile_dir, args.persona_seed, &chrome_major);
+
     let default_proxy = default_egress_proxy();
     let (egress_proxy, proxy_source) = if args.egress_proxy.trim().is_empty() {
         (None, "disabled")
@@ -298,14 +329,24 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
     if let Some(proxy) = &egress_proxy {
         crate::redact::validate_browser_proxy(proxy).map_err(UcMcpError::InvalidArgument)?;
         extra_arguments.push(format!("--proxy-server={proxy}"));
+        if !args.proxy_bypass.is_empty() {
+            let list = args
+                .proxy_bypass
+                .iter()
+                .map(|value| value.trim())
+                .filter(|value| !value.is_empty())
+                .collect::<Vec<_>>()
+                .join(";");
+            if !list.is_empty() {
+                extra_arguments.push(format!("--proxy-bypass-list={list}"));
+            }
+        }
         // The ARTEX recording proxy terminates TLS with its own CA.
         extra_arguments.push("--ignore-certificate-errors-spki-list=".to_string());
     }
-    // Chrome's headless build advertises itself as HeadlessChrome/<major> and
-    // reports an 800x600 screen. A risk engine reads both (Aliyun Captcha 2.0
-    // answers VerifyCode F001 on exactly that pair), so a headless launch with
-    // no caller UA gets the branded desktop UA and a desktop window size.
-    let chrome_version = uc_env::chrome_major_version(&chrome_binary);
+    // Every profile carries its own persistent device identity. A caller UA
+    // overrides the generated UA for this launch; otherwise the fingerprint UA
+    // is used, and headless never advertises HeadlessChrome or an 800x600 screen.
     let mut headless_user_agent_patched = false;
     let mut user_agent: Option<String> = args
         .custom_user_agent
@@ -321,17 +362,33 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
             }
             user_agent = Some(patched);
         }
-    } else if args.headless_mode {
-        if let Some(major) = &chrome_version {
-            user_agent = Some(desktop_user_agent(major));
+    } else {
+        user_agent = Some(fingerprint.user_agent.clone());
+        if args.headless_mode {
             headless_user_agent_patched = true;
         }
     }
     if let Some(agent) = &user_agent {
+        if agent != &fingerprint.user_agent {
+            fingerprint.user_agent = agent.clone();
+        }
         extra_arguments.push(format!("--user-agent={agent}"));
     }
+    extra_arguments.push(format!(
+        "--lang={}",
+        fingerprint
+            .languages
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "en-US".to_string())
+    ));
+    extra_arguments.push(format!("--accept-lang={}", fingerprint.languages.join(",")));
+    let window_size_flag = format!(
+        "--window-size={},{}",
+        fingerprint.screen_width, fingerprint.screen_height
+    );
     if args.headless_mode {
-        extra_arguments.push("--window-size=1920,1080".to_string());
+        extra_arguments.push(window_size_flag.clone());
         extra_arguments.push("--window-position=0,0".to_string());
     }
     let extension_dirs: Vec<PathBuf> = args
@@ -356,7 +413,7 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
     #[allow(unused_mut)]
     let mut display: Option<crate::display::Display> = None;
     if !args.headless_mode {
-        extra_arguments.push("--window-size=1920,1080".to_string());
+        extra_arguments.push(window_size_flag.clone());
         extra_arguments.push("--window-position=0,0".to_string());
         // Linux needs a window server; Windows and macOS have one natively.
         #[cfg(target_os = "linux")]
@@ -378,7 +435,7 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
     let options = LaunchOptions::new(chrome_binary.clone(), profile_dir.clone())
         .with_profile_directory(profile_directory.clone())
         .with_headless(args.headless_mode)
-        .with_start_url(args.target_url.clone())
+        .with_start_url("about:blank".to_string())
         .with_port(port)
         .with_timeout(Duration::from_secs(args.timeout_secs))
         .with_extra_arguments(extra_arguments);
@@ -394,9 +451,28 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
     let resolved_port = browser.port();
     let pid = browser.pid();
 
-    let mut cdp = CdpSession::attach(&browser, Some(&args.target_url)).await?;
-    let current_url = cdp.current_url().await.unwrap_or_default();
-    if current_url.trim_end_matches('/') != args.target_url.trim_end_matches('/') {
+    let mut cdp = CdpSession::attach(&browser, Some("about:blank")).await?;
+    let mut fingerprint_config = fingerprint.stealth_config();
+    if let Some(value) = args.fingerprint_patches {
+        fingerprint_config.apply_patches = value;
+    }
+    if let Some(value) = args.fingerprint_webgl {
+        fingerprint_config.patch_webgl = value;
+    }
+    if let Some(value) = args.fingerprint_canvas {
+        fingerprint_config.patch_canvas = value;
+    }
+    if let Some(value) = args.fingerprint_audio {
+        fingerprint_config.patch_audio = value;
+    }
+    let fingerprint_report = fingerprint
+        .apply_with_config(&mut cdp, &fingerprint_config)
+        .await?;
+    let fingerprint_applied = fingerprint_report
+        .get("script_id")
+        .and_then(Value::as_str)
+        .is_some();
+    if !args.target_url.trim().is_empty() && args.target_url.trim() != "about:blank" {
         cdp.navigate(&args.target_url).await?;
     }
 
@@ -483,18 +559,25 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
         hour,
     );
 
+    let fingerprint_script_id = fingerprint_report
+        .get("script_id")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     let session = BrowserSession {
         id: session_id.clone(),
         browser,
         cdp,
         persona: persona.clone(),
+        fingerprint: fingerprint.clone(),
+        fingerprint_config: fingerprint_config.clone(),
+        fingerprint_applied,
         rng,
         target_url: args.target_url.clone(),
         profile_dir: profile_dir.clone(),
         profile_directory: profile_directory.clone(),
         egress_proxy: egress_proxy.clone(),
-        stealth_installed: false,
-        stealth_script_id: None,
+        stealth_installed: fingerprint_applied,
+        stealth_script_id: fingerprint_script_id,
         launched_at: chrono::Utc::now(),
         calls: 0,
     };
@@ -522,6 +605,20 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
         "egress_proxy": egress_proxy.as_deref().map(crate::redact::redact_url),
         "proxy_source": proxy_source,
         "persona": persona,
+        "fingerprint": fingerprint,
+        "fingerprint_applied": fingerprint_applied,
+        "fingerprint_patches": {
+            "apply_patches": fingerprint_config.apply_patches,
+            "webgl": fingerprint_config.patch_webgl,
+            "canvas": fingerprint_config.patch_canvas,
+            "audio": fingerprint_config.patch_audio,
+        },
+        "fingerprint_report": {
+            "applied": fingerprint_report.get("applied").cloned().unwrap_or(Value::Null),
+            "errors": fingerprint_report.get("errors").cloned().unwrap_or(Value::Null),
+            "script_id": fingerprint_report.get("script_id").cloned().unwrap_or(Value::Null),
+            "file": fingerprint_report.get("file").cloned().unwrap_or(Value::Null),
+        },
         "launch_attempts_allowed": policy.max_retries,
         "extensions": loaded_extensions,
         "extension_config": extension_config,
@@ -534,7 +631,7 @@ pub async fn stealth(state: &ServerState, args: BrowserStealthArgs) -> ToolResul
     let mut session = handle.lock().await;
     note_call(&mut session);
 
-    let mut config = StealthConfig::default();
+    let mut config = session.fingerprint_config.clone();
     if let Some(languages) = &args.languages {
         if !languages.is_empty() {
             config.languages = languages.clone();
@@ -554,6 +651,15 @@ pub async fn stealth(state: &ServerState, args: BrowserStealthArgs) -> ToolResul
     }
     config.fix_hairline = args.fix_hairline;
     config.apply_patches = args.apply_patches;
+    if let Some(value) = args.patch_webgl {
+        config.patch_webgl = value;
+    }
+    if let Some(value) = args.patch_canvas {
+        config.patch_canvas = value;
+    }
+    if let Some(value) = args.patch_audio {
+        config.patch_audio = value;
+    }
     config.exclude_hosts = args
         .exclude_hosts
         .iter()
@@ -603,7 +709,16 @@ pub async fn stealth(state: &ServerState, args: BrowserStealthArgs) -> ToolResul
             "webgl_renderer": config.webgl_renderer,
             "fix_hairline": config.fix_hairline,
             "apply_patches": config.apply_patches,
+            "webgl": config.patch_webgl,
+            "canvas": config.patch_canvas,
+            "audio": config.patch_audio,
             "exclude_hosts": config.exclude_hosts,
+            "user_agent": config.user_agent,
+            "hardware_concurrency": config.hardware_concurrency,
+            "device_memory": config.device_memory,
+            "screen_width": config.screen_width,
+            "screen_height": config.screen_height,
+            "noise_seed": config.noise_seed,
         },
         "probe": probe,
     }))

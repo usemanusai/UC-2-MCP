@@ -109,15 +109,37 @@ pub fn shutdown_display() {
     }
 }
 
-/// Lowest display number whose socket is not already present.
+/// Lowest display number whose socket is not held by a live X server.
+///
+/// Container restarts can leave stale X sockets and locks behind after the
+/// Xvfb process is gone. A stale socket makes Xvfb fail to claim the display,
+/// so drop it when the lock PID is no longer an Xvfb.
 fn free_display_number() -> Result<u32, String> {
     for number in FIRST_DISPLAY..FIRST_DISPLAY + 16 {
         let socket = Path::new("/tmp/.X11-unix").join(format!("X{number}"));
-        if !socket.exists() {
+        let lock = Path::new("/tmp").join(format!(".X{number}-lock"));
+        if !socket.exists() && !lock.exists() {
             return Ok(number);
         }
+        if display_in_use(&lock) {
+            continue;
+        }
+        let _ = std::fs::remove_file(&socket);
+        let _ = std::fs::remove_file(&lock);
+        return Ok(number);
     }
     Err("no free X display number in the 99-114 range".to_string())
+}
+
+fn display_in_use(lock: &Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(lock) else {
+        return false;
+    };
+    let Ok(pid) = raw.trim().parse::<u32>() else {
+        return false;
+    };
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+    comm.trim() == "Xvfb"
 }
 
 #[cfg(test)]
