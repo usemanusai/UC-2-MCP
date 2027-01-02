@@ -38,7 +38,7 @@ route bug.
 | Input | Source |
 | :--- | :--- |
 | Route under repair | Route spec/repository version and target set. |
-| Failing evidence | Latest reports, screenshots, full `mcp_uc_capture_page_evidence` records (`include_snapshot: true`, `include_html: true`, `include_text: true`; HTML, innerHTML, outerHTML, visible text, forms, storage keys, resource hosts), accessibility trees, `mcp_uc_export_telemetry`. |
+| Failing evidence | Latest reports, screenshots, full `mcp_uc_capture_page_evidence` records (`include_snapshot: true`, `include_html: true`, `include_text: true`, `include_har: true`, `include_api: true`, `include_openapi: true`; complete REA bridge inventory plus native HAR/API/OpenAPI), `mcp_uc_capture_network` artifacts, accessibility trees, `mcp_uc_export_telemetry`. |
 | Known-good baseline | Last passing canary report, route version, capability profile, and telemetry slice. |
 | Attempt context | Queue row/attempt count, credential status, egress binding, session id/profile. |
 | Retry policy | Max attempts, cooldown rules, challenge caps, and allowed changes. |
@@ -54,9 +54,9 @@ route bug.
 | `mcp_uc_configure_proxy` | Rebind or rotate egress when the failure class is egress-related. |
 | `mcp_uc_seed_session` | Prepare a fresh canary profile and solver packages. |
 | `mcp_uc_navigate` | Reproduce the entry/redirect flow and test navigation repairs. |
-| `mcp_uc_capture_page_evidence` | Compare live selectors, snapshot, verdict, and post-login state with baseline. |
+| `mcp_uc_capture_page_evidence` | Compare live selectors, snapshot, verdict, `challenge_stage`, `blocked_page`, failure markers, and post-login state with baseline. |
 | `mcp_uc_extract_accessibility_tree` | Diff page structure when selectors disappear or frames change. |
-| `mcp_uc_locate_element` | Validate selector tiers and frame paths against the live page. |
+| `mcp_uc_locate_element` | Validate selector tiers and frame paths against the live page with `strict_explicit: true`; capture `fallback`, `requested_selector`, and `fallback_selector` on mismatch. |
 | `mcp_uc_interact_human` | Replay interaction steps with adjusted timing/coordinates. |
 | `mcp_uc_resolve_challenge` | Determine whether a challenge drifted or failed independently. |
 | `mcp_uc_screenshot` | Capture before/after visual proof for diagnosis and canary. |
@@ -89,15 +89,18 @@ editing the route blindly.
 
 | Class | Evidence signature | Allowed repair |
 | :--- | :--- | :--- |
-| `selector_drift` | Field/button missing or selector resolves to wrong node; accessibility tree shows changed DOM | Update selector tiers, frame path, or locate strategy. |
-| `flow_drift` | Redirect, new interstitial, modal, multi-step order, or SSO change | Update route steps/navigation/waits. |
-| `challenge_drift` | New/changed challenge family or solver rejection/risk codes | Route to `autonomous-challenge-forge`; adjust challenge policy only. |
+| `selector_drift` | Field/button missing, explicit selector resolves with `fallback: true`/`fallback_selector` under strict mode, or wrong node; accessibility tree shows changed DOM | Update selector tiers, frame path, or locate strategy; keep `strict_explicit: true` and never accept a fallback selector silently. |
+| `flow_drift` | Redirect, new interstitial, modal, multi-step order, official-domain change, or SSO change | Update route steps/navigation/waits; verify official domain/redirect chain and reject lookalike clones. |
+| `challenge_drift` | New/changed challenge family, `challenge_stage` moved between page and inline form, or solver rejection/risk codes | Route to `autonomous-challenge-forge`; adjust challenge policy only, respecting `challenge_stage`. |
+| `inline_captcha_misclassified` | `challenge_stage.stage == "inline_form_captcha"` while route solves a page challenge before the form | Reorder route to type credentials first, solve pre-submit CAPTCHA, click submit only if solver did not submit. |
+| `ocr_captcha_retry` | OCR returns no reading or `retry_text`/rejection marker on the inline CAPTCHA | Reload login page for a fresh challenge, retry up to `attempts`, update `retry_text` markers if the site's wording changed. |
 | `timing_drift` | Element appears late, race conditions, timeout on previously passing step | Increase/adjust waits and pacing; verify with telemetry. |
-| `egress_block` | WAF/risk verdict, ASN rejection, region block, rate limit | Rotate/rebind egress via identity-egress policy; cooldown. |
+| `egress_block` | `blocked_page.suspected`/`blocked_text`, WAF/risk verdict, ASN rejection, region block, rate limit | Rotate/rebind egress via identity-egress policy; cooldown; never submit credentials on a block page. |
+| `marketing_false_positive` | Route marked success on a logged-out marketing page showing `Log in`/`Sign up`/`account_circle Login` without authenticated signals | Require multi-signal post-login verification; add `failure_url_contains`/`failure_text` markers and re-canary. |
 | `stealth_regression` | Fingerprint/stealth changes correlate with new risk block | Revert or move stealth application after challenge; canary. |
 | `extension_solver_regression` | Solver missing, disabled, host scope changed, credential absent | Restore extension/config/secret reference; verify via list_solvers. |
 | `credential_rejected` | Challenge cleared, login returns error/stays on login; no challenge blocker | Do not patch route; mark credential rejected. |
-| `post_login_predicate_drift` | Login succeeded but old success check fails | Update observable success predicate; hand to objective navigator. |
+| `post_login_predicate_drift` | Login succeeded but old success check fails, or a localized rejection banner appears on the login URL | Update observable multi-signal success predicate and `failure_text` markers; hand to objective navigator. |
 | `infra_timeout` | Tool/browser timeout, crashed session, stale profile | Close/clean, adjust timeout/pacing, retry as infra failure. |
 | `upstream_unavailable` | Target 5xx/offline/maintenance | Backoff and report; do not rewrite route. |
 
@@ -105,12 +108,15 @@ editing the route blindly.
 
 Patch only the dimension implicated by the classification:
 
-- selector list / frame path / locate call;
+- selector list / frame path / strict locate call;
+- ordered pre-step candidate selector lists;
 - route step order or wait;
-- challenge policy or solver setting;
-- egress binding/rotation rule;
+- challenge policy, `challenge_stage` branch, solver setting, submit ownership,
+  `retry_text`, or reload-on-failure retry;
+- blocked-page markers and egress binding/rotation rule;
+- official-domain/redirect verification;
+- multi-signal success predicate and `failure_url_contains`/`failure_text` markers;
 - stealth timing/patches;
-- success predicate;
 - timeout/pace/retry backoff.
 
 Record patch metadata: route version, changed fields, reason, evidence
@@ -124,7 +130,10 @@ changes; one failure class per canary iteration.
 2. Capture the complete REA bundle: `mcp_uc_capture_page_evidence` with
    `include_snapshot: true`, `include_html: true`, and `include_text: true`,
    `mcp_uc_extract_accessibility_tree`, `mcp_uc_screenshot`,
-   `mcp_uc_export_telemetry`, and the final success predicate result.
+   `mcp_uc_export_telemetry`, and the final multi-signal success predicate
+   result. Confirm the final URL is on the official domain, `challenge_stage`
+   matches the route branch, `blocked_page.suspected` is false, and no
+   `failure_text` marker is present.
 3. Compare with the last known-good baseline and with a non-patched control
    where available.
 4. If the canary passes, also run a regression check on another target that
@@ -164,7 +173,8 @@ Keep the failed patch and its evidence in history; never delete it.
 
 ## Completion criteria
 
-- Failure class is explicit and reproducible.
+- Failure class is explicit and reproducible, including challenge-stage,
+  blocked-page, OCR-retry, official-domain, or marketing-false-positive cases.
 - Patch is minimal, versioned, and evidence-backed.
 - Canary proves the fix or the route is rolled back to the last known-good
   version.

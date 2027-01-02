@@ -24,6 +24,7 @@ use uc_personas::StealthPersonaGenerator;
 
 use crate::config::ensure_dir;
 use crate::error::{ToolResult, UcMcpError};
+use crate::network_capture::{flush_events, NetworkRecorder};
 use crate::session::{
     validate_profile_directory, validate_session_id, BrowserSession, SessionHandle,
 };
@@ -452,6 +453,17 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
     let pid = browser.pid();
 
     let mut cdp = CdpSession::attach(&browser, Some("about:blank")).await?;
+    // Enable network capture before the first navigation so the launch document,
+    // XHR/fetch calls, WebSockets, and SSE streams are all recorded.
+    cdp.call(
+        "Network.enable",
+        json!({
+            "maxTotalBufferSize": 104_857_600,
+            "maxResourceBufferSize": 20_971_520,
+            "maxPostDataSize": 1_048_576
+        }),
+    )
+    .await?;
     let mut fingerprint_config = fingerprint.stealth_config();
     if let Some(value) = args.fingerprint_patches {
         fingerprint_config.apply_patches = value;
@@ -563,6 +575,8 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
         .get("script_id")
         .and_then(Value::as_str)
         .map(str::to_string);
+    let mut network = NetworkRecorder::new();
+    let buffered_network_events = flush_events(&mut cdp, &mut network);
     let session = BrowserSession {
         id: session_id.clone(),
         browser,
@@ -580,6 +594,7 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
         stealth_script_id: fingerprint_script_id,
         launched_at: chrono::Utc::now(),
         calls: 0,
+        network,
     };
     state.sessions.insert(session).await?;
 
@@ -607,6 +622,10 @@ pub async fn launch(state: &ServerState, args: BrowserLaunchArgs) -> ToolResult<
         "persona": persona,
         "fingerprint": fingerprint,
         "fingerprint_applied": fingerprint_applied,
+        "network_capture": {
+            "enabled": true,
+            "buffered_events": buffered_network_events,
+        },
         "fingerprint_patches": {
             "apply_patches": fingerprint_config.apply_patches,
             "webgl": fingerprint_config.patch_webgl,
@@ -927,6 +946,7 @@ pub async fn resolve_session(
 /// Count one served call on a session.
 pub fn note_call(session: &mut BrowserSession) {
     session.calls = session.calls.saturating_add(1);
+    flush_events(&mut session.cdp, &mut session.network);
 }
 
 /// Start a timer for a tool call.

@@ -129,8 +129,15 @@ quarantined.
 Before submitting credentials:
 
 - Confirm the live session is the lease's session via `mcp_uc_list_sessions`.
-- Confirm the page is on the expected target/entry URL.
-- Confirm the egress/verdict state is acceptable for the route.
+- Confirm the page is on the expected target/entry URL and that the final URL
+  and redirect chain stay on the configured official domain(s); stop on a
+  lookalike or phishing-clone redirect.
+- Confirm the egress/verdict state is acceptable for the route. Call
+  `mcp_uc_capture_page_evidence` and check `blocked_page.suspected`,
+  `blocked_page.signals`, configured `blocked_text`, and `challenge_stage`;
+  do not submit credentials on a suspected block page.
+- Confirm explicit selectors resolve under `strict_explicit: true` before
+  typing; a fallback selector means the lease/page is not ready for the route.
 - Record a verification timestamp and evidence reference (page evidence or
   telemetry). If verification fails, close and reallocate.
 
@@ -147,7 +154,8 @@ Before submitting credentials:
 
 | Signal | Action |
 | :--- | :--- |
-| Egress ASN/risk block | Close session; rotate egress; cooldown; allocate fresh profile for next attempt. |
+| Egress ASN/risk block or `blocked_page.suspected` | Close session; rotate egress; cooldown; allocate fresh profile for next attempt; do not submit credentials first. |
+| Official-domain or redirect mismatch | Close session; record redirect chain; reject lookalike/phishing clone; repair entry URL/allow-list before retrying. |
 | Proxy validation failure | Do not launch; retry binding per policy or mark blocked. |
 | Fingerprint mismatch or profile reuse | Abort launch; quarantine profile; allocate a new profile. |
 | Stale/leaked session | `mcp_uc_browser_close` the leaked session; clean profile; release lease. |

@@ -52,9 +52,17 @@ const FRAME_PAGE = `<!doctype html>
 </body>
 </html>`;
 
+const BLOCKED_PAGE = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Access Denied</title></head>
+<body><h1>Access Denied</h1><p>This request was blocked.</p></body>
+</html>`;
+
 const server = http.createServer((request, response) => {
   response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-  response.end(request.url === "/frame" ? FRAME_PAGE : PAGE);
+  response.end(
+    request.url === "/frame" ? FRAME_PAGE : request.url === "/blocked" ? BLOCKED_PAGE : PAGE
+  );
 });
 
 const child = spawn(binary, ["--transport", "stdio"], {
@@ -200,6 +208,41 @@ async function call(tool, args) {
   check("tier 1 reports the matched selector", tier1.detail.selector === "#email");
   check("tier 1 reports the element tag", tier1.detail.element.tag === "INPUT");
   check("tier 1 render verdict passes", tier1.detail.render_verdict.valid === true);
+
+  const strictFallback = await call("mcp_uc_locate_element", {
+    session_id: sessionId,
+    element_type: "input_field",
+    explicit_selector: "#missing-email",
+    field: "password",
+  });
+  check(
+    "strict explicit mode rejects a topological or lower-tier fallback",
+    strictFallback.resolved === false && strictFallback.fallback === true,
+    JSON.stringify(strictFallback)
+  );
+  check(
+    "strict explicit rejection reports requested and fallback selectors",
+    strictFallback.requested_selector === "#missing-email" &&
+      typeof strictFallback.fallback_selector === "string" &&
+      strictFallback.fallback_selector.length > 0 &&
+      strictFallback.fallback_selector !== "#missing-email",
+    JSON.stringify(strictFallback)
+  );
+  const permissiveFallback = await call("mcp_uc_locate_element", {
+    session_id: sessionId,
+    element_type: "input_field",
+    explicit_selector: "#missing-email",
+    field: "password",
+    strict_explicit: false,
+  });
+  check(
+    "permissive explicit mode keeps the fallback resolved with metadata",
+    permissiveFallback.resolved === true &&
+      permissiveFallback.fallback === true &&
+      permissiveFallback.requested_selector === "#missing-email" &&
+      permissiveFallback.fallback_selector === strictFallback.fallback_selector,
+    JSON.stringify(permissiveFallback)
+  );
 
   const frameLocated = await call("mcp_uc_locate_element", {
     session_id: sessionId,
@@ -348,6 +391,47 @@ async function call(tool, args) {
   check("navigate reports the requested URL", navigated.requested_url === `${targetUrl}help`);
   check("navigate reaches readyState complete", navigated.ready_state_complete === true);
   check("navigate reports the current URL", navigated.url === `${targetUrl}help`, navigated.url);
+
+  const clearEvidence = await call("mcp_uc_capture_page_evidence", {
+    session_id: sessionId,
+    include_live_map: false,
+    timeout_ms: 500,
+    attempts: 1,
+  });
+  check(
+    "evidence classifies a clear page challenge stage",
+    clearEvidence.challenge_stage && clearEvidence.challenge_stage.stage === "clear",
+    JSON.stringify(clearEvidence.challenge_stage)
+  );
+  check(
+    "evidence reports no block-page signals on a normal page",
+    clearEvidence.blocked_page && clearEvidence.blocked_page.suspected === false,
+    JSON.stringify(clearEvidence.blocked_page)
+  );
+
+  const blockedNav = await call("mcp_uc_navigate", {
+    session_id: sessionId,
+    url: `${targetUrl}blocked`,
+  });
+  check("navigate reaches the blocked page", blockedNav.url === `${targetUrl}blocked`, blockedNav.url);
+  const blockedEvidence = await call("mcp_uc_capture_page_evidence", {
+    session_id: sessionId,
+    include_live_map: false,
+    timeout_ms: 500,
+    attempts: 1,
+  });
+  check(
+    "evidence classifies a block page as suspected",
+    blockedEvidence.blocked_page && blockedEvidence.blocked_page.suspected === true,
+    JSON.stringify(blockedEvidence.blocked_page)
+  );
+  check(
+    "evidence reports the matched block-page signal",
+    blockedEvidence.blocked_page &&
+      Array.isArray(blockedEvidence.blocked_page.signals) &&
+      blockedEvidence.blocked_page.signals.includes("access denied"),
+    JSON.stringify(blockedEvidence.blocked_page)
+  );
 
   const sessions = await call("mcp_uc_list_sessions", {});
   check("one session is live", sessions.count === 1, String(sessions.count));

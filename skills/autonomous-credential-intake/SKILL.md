@@ -218,13 +218,25 @@ If validation is enabled before queueing:
    `autonomous-identity-egress-lattice`.
 2. Run the target login route with UC-2-MCP tools:
    `mcp_uc_seed_session` -> `mcp_uc_configure_proxy` -> `mcp_uc_browser_launch`
-   -> `mcp_uc_navigate` -> `mcp_uc_interact_human` -> challenge tools if needed ->
-   `mcp_uc_capture_page_evidence` -> `mcp_uc_browser_close`.
+   -> `mcp_uc_navigate` -> `mcp_uc_capture_page_evidence` (check
+   `challenge_stage`, `blocked_page`, and official-domain redirects) ->
+   `mcp_uc_locate_element` with `strict_explicit: true` ->
+   `mcp_uc_interact_human` -> challenge tools according to `challenge_stage`
+   (inline form CAPTCHA before submit, page challenge before form, post-submit
+   challenge after submit) -> `mcp_uc_capture_page_evidence` ->
+   `mcp_uc_browser_close`.
 3. Classify:
-   - `valid`: authenticated success predicate observed;
-   - `rejected`: challenge cleared but login rejected;
-   - `challenge_infra`: challenge/infra failure (retry validation later, do not
-     mark credential invalid);
+   - `valid`: multi-signal authenticated success predicate observed on the
+     official domain with no configured `failure_text` marker and no
+     logged-out marketing-homepage false positive;
+   - `rejected`: challenge cleared, official domain confirmed, and login
+     rejected with a configured `failure_text`/`failure_url_contains` marker;
+   - `blocked_page`: `blocked_page.suspected` or `blocked_text` matched (rotate
+     egress/cooldown; do not mark credential invalid);
+   - `challenge_infra`: challenge/OCR/submit-ownership/infra failure (retry
+     validation later, do not mark credential invalid);
+   - `domain_mismatch`: final host/redirect outside the official domain
+     (reject lookalike/phishing clone, do not validate credentials);
    - `unsupported`: target/capability gap (quarantine with reason).
 4. Record validation evidence/report reference and duration.
 
@@ -270,7 +282,9 @@ Confirm:
 | Archive unsafe/too large | Reject with exact safety limit reason; never extract outside spool root. |
 | Spool worker crash/stale claim | Recover claim atomically; reprocess idempotently without duplicate queue rows. |
 | Validation timeout/infra | Leave candidate pending for validation retry; do not mark rejected. |
-| Validation rejected | Quarantine/mark rejected with evidence; do not loop. |
+| Validation rejected | Quarantine/mark rejected with evidence; do not loop; confirm official domain and `failure_text` before marking rejected. |
+| Validation blocked page or challenge stage mismatch | Do not mark rejected; rotate egress/cooldown or rerun with the correct `challenge_stage` policy. |
+| Validation marketing homepage or domain mismatch | Do not mark valid or rejected; repair route/predicate or reject lookalike domain and revalidate. |
 | Secret leaked to log candidate | Redact immediately, fix formatter, report incident path without repeating value. |
 
 ## Completion criteria

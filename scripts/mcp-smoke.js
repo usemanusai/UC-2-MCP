@@ -119,7 +119,7 @@ function check(name, condition, detail) {
   const list = await send("tools/list", {});
   const tools = list.result.tools;
   check("tools/list returns tools", Array.isArray(tools) && tools.length > 0);
-  check("fifteen tools are registered", tools.length === 15, `got ${tools.length}`);
+  check("sixteen tools are registered", tools.length === 16, `got ${tools.length}`);
 
   const expected = [
     "mcp_uc_browser_launch",
@@ -132,6 +132,7 @@ function check(name, condition, detail) {
     "mcp_uc_seed_session",
     "mcp_uc_list_solvers",
     "mcp_uc_capture_page_evidence",
+    "mcp_uc_capture_network",
     "mcp_uc_export_telemetry",
     "mcp_uc_navigate",
     "mcp_uc_screenshot",
@@ -182,6 +183,12 @@ function check(name, condition, detail) {
       JSON.stringify(["input_field", "action_button", "navigation_link", "custom_element"]),
     JSON.stringify(locateSchema.properties.element_type.enum)
   );
+  check(
+    "locate schema rejects explicit-selector fallbacks by default",
+    locateSchema.properties.strict_explicit &&
+      locateSchema.properties.strict_explicit.default === true,
+    JSON.stringify(locateSchema.properties.strict_explicit)
+  );
 
   const interactSchema = tools.find((tool) => tool.name === "mcp_uc_interact_human").inputSchema;
   check(
@@ -214,6 +221,37 @@ function check(name, condition, detail) {
       evidenceSchema.properties.include_html.default,
       evidenceSchema.properties.include_text.default
     ])
+  );
+  check(
+    "evidence schema exposes the network artifacts off by default",
+    evidenceSchema.properties.include_har.default === false &&
+      evidenceSchema.properties.include_api.default === false &&
+      evidenceSchema.properties.include_openapi.default === false,
+    JSON.stringify([
+      evidenceSchema.properties.include_har.default,
+      evidenceSchema.properties.include_api.default,
+      evidenceSchema.properties.include_openapi.default
+    ])
+  );
+
+  const networkSchema = tools.find(
+    (tool) => tool.name === "mcp_uc_capture_network"
+  ).inputSchema;
+  check(
+    "network schema returns HAR, API, and OpenAPI by default",
+    networkSchema.properties.include_har.default === true &&
+      networkSchema.properties.include_api.default === true &&
+      networkSchema.properties.include_openapi.default === true,
+    JSON.stringify([
+      networkSchema.properties.include_har.default,
+      networkSchema.properties.include_api.default,
+      networkSchema.properties.include_openapi.default
+    ])
+  );
+  check(
+    "network schema caps bodies at 2 MB by default",
+    networkSchema.properties.max_body_bytes.default === 2000000,
+    JSON.stringify(networkSchema.properties.max_body_bytes)
   );
 
   const challengeSchema = tools.find(

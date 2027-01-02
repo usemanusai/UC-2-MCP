@@ -41,7 +41,7 @@ call needed to resolve it, and continue with a safe default where one exists.
 | Input | Source |
 | :--- | :--- |
 | Target set | `autonomous-multi-target-route-synthesis` batch or caller input; one or many targets. |
-| Baseline evidence | `mcp_uc_capture_page_evidence` with `include_snapshot: true`, `include_html: true`, and `include_text: true` (HTML, innerHTML, outerHTML, visible text, forms, storage keys, resource hosts), accessibility tree, screenshots, telemetry. |
+| Baseline evidence | `mcp_uc_capture_page_evidence` with `include_snapshot: true`, `include_html: true`, `include_text: true`, `include_har: true`, `include_api: true`, and `include_openapi: true` (complete REA bridge inventory: selectors, anti-bot verdict, HTML/innerHTML/outerHTML, text, forms, meta, links, scripts, frames, storage, cookie names, DOM summary, resource hosts, post-login) plus native HAR 1.2, API/OpenAPI/GraphQL/WebSocket/SSE artifacts, accessibility tree, screenshots, telemetry. |
 | Capability catalogue | `mcp_uc_list_solvers`, `mcp_uc_list_sessions` with `include_config`. |
 | Constraints | Allowed egress class, forbidden destinations, concurrency, authorization scope. |
 
@@ -56,7 +56,8 @@ call needed to resolve it, and continue with a safe default where one exists.
 | `mcp_uc_seed_session` | Prepare an isolated profile for probing and read solver package installation state. |
 | `mcp_uc_configure_proxy` | Read egress binding, ASN quality, and rotate/validate proxy behavior. |
 | `mcp_uc_navigate` | Follow redirects and reach the real login/challenge surface. |
-| `mcp_uc_capture_page_evidence` | Read passive anti-bot verdict, selector strategies, forms, storage keys, resource hosts, snapshot, post-login verdict. |
+| `mcp_uc_capture_page_evidence` | Read passive anti-bot verdict, selector strategies, forms, storage keys, resource hosts, snapshot, post-login verdict, and optional HAR/API/OpenAPI artifacts. |
+| `mcp_uc_capture_network` | Capture redacted HAR 1.2, API endpoint/schema inventory, and OpenAPI 3.1 to establish which API/GraphQL/WebSocket/SSE surfaces the target uses. |
 | `mcp_uc_extract_accessibility_tree` | Detect iframes, shadow/ignored nodes, dialog structure, and hidden form steps. |
 | `mcp_uc_locate_element` | Test selector resolution tiers and frame paths for each candidate field/control. |
 | `mcp_uc_interact_human` | Probe interaction requirements and timing behavior on non-destructive controls when needed. |
@@ -83,7 +84,7 @@ call needed to resolve it, and continue with a safe default where one exists.
    `fingerprint_applied` fields.
 6. `mcp_uc_navigate` to the target entry URL and record the final URL and
    redirect chain.
-7. `mcp_uc_capture_page_evidence` with snapshot enabled; store the record.
+7. `mcp_uc_capture_page_evidence` with snapshot, `include_har: true`, `include_api: true`, and `include_openapi: true` enabled; store the record and its network artifacts.
 8. `mcp_uc_extract_accessibility_tree` and `mcp_uc_screenshot` for structural
    and visual baselines.
 9. `mcp_uc_export_telemetry` to capture baseline latencies.
@@ -142,20 +143,48 @@ verdict:
 
 For each observed or likely challenge family:
 
-1. Match against `mcp_uc_list_solvers` capabilities and host scopes.
-2. Record the preferred path order returned by `mcp_uc_resolve_challenge`
+1. Record `challenge_stage` from `mcp_uc_capture_page_evidence`: clear,
+   page_challenge, inline_form_captcha, inline_or_page_challenge, or
+   challenge. Separate page-level widgets/interstitials from a form-inline
+   image/text CAPTCHA; mixed page+inline signals follow the page-challenge
+   path. Record whether the challenge appears before the form, on the form
+   before submit, or after submit.
+2. Match against `mcp_uc_list_solvers` capabilities and host scopes.
+3. Record the preferred path order returned by `mcp_uc_resolve_challenge`
    (in-browser, OCR, extension, bridge, provider API) and any required key or
    extension secret by name only.
-3. Record the expected success signal (token present, widget cleared, verify
+4. Record the expected success signal (token present, widget cleared, verify
    code such as a `T`/`F` code, post-challenge redirect).
-4. Record failure codes and their meaning (wrong answer, risk block,
-   expired, infrastructure error, unsupported).
-5. If no solver covers the family, set `capability_gap: challenge` and hand to
+5. Record failure codes and their meaning (wrong answer, risk block,
+   expired, infrastructure error, unsupported) plus `retry_text` markers for
+   OCR/CAPTCHA rejection banners and whether empty readings require a reload.
+6. Record submit ownership: whether the solver clicks the form submit control
+   (last solver step `submitted: true`) or only fills the answer field, so
+   the route knows when to click submit.
+7. Record `blocked_text`/blocked-page markers and the egress response when
+   `blocked_page.suspected` is true; do not submit credentials on a block
+   page.
+8. If no solver covers the family, set `capability_gap: challenge` and hand to
    `autonomous-challenge-forge`; record the captured evidence needed for
    forging.
 
 Never treat a slider or widget 'solved' signal as login success; the route
-must still observe its post-login predicate.
+must still observe its multi-signal post-login predicate on the official
+domain and reject localized `failure_text` markers and logged-out marketing
+homepages.
+
+### 5a. Derive selector and success-predicate policy
+
+- Record explicit selector candidates per field/control and require
+  `strict_explicit: true`; a response with `resolved: false`, `fallback:
+  true`, `requested_selector`, and `fallback_selector` means the named
+  selector failed and the next candidate must be tried.
+- For pre-step gates (age/cookie/consent/region), record ordered candidate
+  selector lists and optional flags rather than a single selector.
+- Record official domain(s) and redirect expectations, and build the success
+  predicate from at least two signals (URL/title/visible text/authenticated
+  selector/storage/API) with explicit `failure_url_contains` and
+  `failure_text` markers, including localized rejection banners.
 
 ### 6. Derive extension and configuration policy
 
@@ -207,8 +236,22 @@ The profile must be directly consumable by the route synthesizer.
   "anti_bot": {
     "verdict": "clean",
     "families": [],
+    "challenge_stage": "clear",
+    "blocked_page_signals": [],
     "risk_codes": [],
     "notes": []
+  },
+  "selector_policy": {
+    "strict_explicit": true,
+    "fallback_action": "try_next_candidate",
+    "pre_steps_candidates": []
+  },
+  "success_policy": {
+    "official_domains": ["example.com"],
+    "min_signals": 2,
+    "failure_url_contains": ["/login"],
+    "failure_text": [],
+    "marketing_false_positive_guard": true
   },
   "identity": {
     "isolation": "per-account",
@@ -226,11 +269,21 @@ The profile must be directly consumable by the route synthesizer.
   "challenges": [
     {
       "family": "slider",
+      "stage": "page_challenge",
       "solver": "inpainting-slider",
       "success_signal": "widget-cleared",
       "failure_codes": {"T001": "cleared", "F015": "rejected", "F001": "risk_block"},
       "max_attempts": 2,
       "fallback": "refresh"
+    },
+    {
+      "family": "image_text",
+      "stage": "inline_form_captcha",
+      "solver": "captcha-helper",
+      "submit_owner": "solver_or_route_if_not_submitted",
+      "retry_text": ["incorrect", "invalid", "captcha was incorrect"],
+      "on_no_reading": "reload_and_retry",
+      "max_attempts": 2
     }
   ],
   "extensions": [{"name": "example-solver", "scope": ["captcha.example"], "configured": true}],
@@ -240,7 +293,7 @@ The profile must be directly consumable by the route synthesizer.
     "waits_ms": {"selector": 5000, "post_click": 1500, "post_challenge": 2500},
     "pace_secs": 30
   },
-  "evidence_requirements": ["html", "innerHTML", "outerHTML", "visible_text", "page_evidence", "accessibility_tree", "screenshot", "telemetry"],
+  "evidence_requirements": ["login_form", "live_map", "challenge_verdict", "html", "innerHTML", "outerHTML", "visible_text", "forms", "meta", "links", "scripts", "frames", "storage", "cookie_names", "dom_summary", "resource_hosts", "post_login", "har", "api_openapi", "accessibility_tree", "screenshot", "telemetry"],
   "capability_gaps": [],
   "unknowns": []
 }
@@ -252,9 +305,11 @@ The profile must be directly consumable by the route synthesizer.
 | :--- | :--- |
 | Clean form, no challenge, datacenter egress works | Basic isolated profile; fingerprint stealth per policy; no residential requirement. |
 | Managed challenge or Turnstile verdict | Residential/mobile egress required; solve/verify path recorded; no repeated datacenter retries. |
+| `blocked_page.suspected` or `blocked_text` marker | Classify egress/risk block before credential submit; rotate/cooldown; do not record a selector or credential failure. |
 | Image-grid challenge | Extension first; if no token, vision/coordinate fallback path. |
 | Slider widget | Solver extension + trusted pointer path; verify code must be read; expect XTest/CDP behavior. |
-| Text/OCR captcha | OCR tier; record verified/unverified semantics. |
+| Text/OCR captcha | Record `challenge_stage`; for `inline_form_captcha` type credentials first, solve pre-submit, reload on no reading/rejection, and click submit only if the solver did not. |
+| Logged-out marketing homepage | Require multi-signal authenticated proof on the official domain; do not treat `Log in`/`Sign up`/`account_circle Login` as success. |
 | Challenge family not in `mcp_uc_list_solvers` | Set `capability_gap: challenge`; hand to `autonomous-challenge-forge`. |
 | Selector resolves only through REA live map or DOM search | Record exact tier/frame path; do not assume explicit selector works. |
 | Canvas/WebGL perturbation appears as risk signal | Defer stealth patches until after challenge; record launch flags. |

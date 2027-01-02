@@ -114,9 +114,10 @@ entry path.
 | `mcp_uc_browser_launch` | Launch isolated Chrome with per-profile fingerprint, proxy, extensions, and CDP session. |
 | `mcp_uc_browser_stealth` | Apply or defer stealth payload according to challenge risk. |
 | `mcp_uc_navigate` | Traverse entry, login, redirect, challenge, and post-login pages. |
-| `mcp_uc_capture_page_evidence` | Capture REA selectors, passive anti-bot verdict, snapshot, forms, storage keys, resource hosts, and post-login verdict. |
+| `mcp_uc_capture_page_evidence` | Capture REA selectors, passive anti-bot verdict with `challenge_stage` (clear/page/inline/generic) and `blocked_page` diagnostic, snapshot, forms, storage keys, resource hosts, post-login verdict, and optional HAR/API/OpenAPI artifacts. |
+| `mcp_uc_capture_network` | Capture redacted HAR 1.2, API endpoint/schema inventory, and OpenAPI 3.1 across login and post-login routes. |
 | `mcp_uc_extract_accessibility_tree` | Read page structure, iframes, dialogs, and hidden/ignored nodes. |
-| `mcp_uc_locate_element` | Resolve fields and controls through explicit selector, selector corpus, DOM search, and REA live map. |
+| `mcp_uc_locate_element` | Resolve fields and controls through explicit selector, selector corpus, DOM search, and REA live map; keep `strict_explicit: true` so an explicit selector mismatch returns `resolved: false`, `fallback: true`, `requested_selector`, and `fallback_selector` instead of silently using a different element. |
 | `mcp_uc_interact_human` | Type, click, scroll, and submit with human-shaped cursor and keystroke dynamics. |
 | `mcp_uc_resolve_challenge` | Detect, attempt, and verify challenge resolution; inspect path, verdict, hint, and codes. |
 | `mcp_uc_screenshot` | Capture visual evidence for mapping, challenge states, and post-login proof. |
@@ -135,12 +136,22 @@ For every target, with an isolated identity and egress:
    and configured extensions.
 5. `mcp_uc_navigate` to the entry URL and record redirects.
 6. `mcp_uc_capture_page_evidence` with `include_snapshot: true`,
-   `include_html: true`, and `include_text: true`; record selectors, `html`,
-   `innerHTML`, `outerHTML`, visible text, forms, frames, storage key names,
-   resource hosts, passive anti-bot verdict, live selector map, and page
-   metadata. Do not rely on screenshot-only capture.
+   `include_html: true`, `include_text: true`, `include_har: true`,
+   `include_api: true`, and `include_openapi: true`; record the complete REA
+   bridge response (login_form fields/selectors, challenge verdict,
+   `challenge_stage`, `blocked_page`, live_map, snapshot
+   html/innerHTML/outerHTML/lengths/truncation/hash, text/lengths/truncation,
+   forms, meta, links, scripts, frames, storage keys/sizes, cookie names, DOM
+   summary, resource hosts, post_login) plus native HAR 1.2 and
+   API/OpenAPI/GraphQL/WebSocket/SSE artifacts. Do not rely on screenshot-only
+   capture.
 7. `mcp_uc_extract_accessibility_tree` and `mcp_uc_locate_element` for every
-   candidate field/control; record selector tier and frame path.
+   candidate field/control with `strict_explicit: true`; record selector tier,
+   frame path, `requested_selector`, `fallback_selector`, and `fallback` so a
+   lookalike fallback is never mistaken for the named element. For pre-steps
+   (age/cookie/consent/region gates), record an ordered candidate selector list
+   and try each candidate until one resolves; keep the fallback metadata for
+   every candidate.
 8. `mcp_uc_screenshot` for viewport and full-page baseline visual evidence as
    part of the complete REA bundle, never as the only artifact.
 9. Explore non-destructive navigation paths to map multi-step login, SSO,
@@ -150,16 +161,24 @@ For every target, with an isolated identity and egress:
 
 Map every target completely:
 
-- entry URL and full redirect chain;
+- entry URL, full redirect chain, official login host, and any cross-domain
+  login handoff; record the expected official domain(s) and reject lookalike
+  or phishing clones;
+- `challenge_stage` and `blocked_page` signals for the entry and login pages:
+  a `page_challenge` is cleared before locating the form, an
+  `inline_form_captcha` is answered on the form after credentials are typed,
+  and a suspected egress/risk block is classified before any credential submit;
 - login form count, fields, submit controls, iframe paths, shadow/ignored nodes;
 - multi-step order, modal/overlay behavior, SSO/OAuth paths, MFA/passwordless
   steps, password reset links;
 - challenge families, widget signatures, verdict/code fields, hints;
 - resource hosts and hosts needing bypass or direct egress;
 - storage key names and post-login URL/title/text/selector indicators;
-- complete REA capture fields: `html`, `innerHTML`, `outerHTML`, visible text,
-  forms, resource hosts, selectors, verdicts, live selector map, accessibility
-  tree, screenshots, and telemetry;
+- complete REA capture inventory: login-form/live selector maps, passive
+  anti-bot verdict, HTML/innerHTML/outerHTML/lengths/hash/truncation, visible
+  text/lengths/truncation, forms, meta, links, scripts, frames, storage
+  keys/sizes, cookie names, DOM summary, resource hosts, post-login verdict,
+  HAR, API/OpenAPI artifacts, accessibility tree, screenshots, and telemetry;
 - selector stability across two captures and every candidate tier;
 - authenticated navigation graph for post-login objective mapping.
 
@@ -172,10 +191,19 @@ Produce a structured target analysis before writing route code:
 
 - state machine of navigation and authentication transitions;
 - ordered action plan for each target and shared template;
-- selector tiers with frame paths and fallback order;
-- observable success predicate for login and for any post-login objective;
-- challenge census with families, host scopes, solver candidates, verdict
-  semantics, attempt caps, refresh/retry policy;
+- selector tiers with frame paths, strict explicit-selector policy, and
+  fallback order; pre-step gates as ordered candidate selector lists;
+- observable success predicate for login and for any post-login objective,
+  built from multiple independent signals (URL/redirect, title, visible text,
+  authenticated selector, storage/cookie names, API state) with explicit
+  `failure_url_contains` and `failure_text` markers, including localized
+  rejection banners; never treat a logged-out marketing homepage's
+  `Log in`/`Sign up`/`account_circle Login` links as authenticated proof;
+- challenge census with `challenge_stage`, families, host scopes, solver
+  candidates, verdict semantics, page-challenge vs inline-form-captcha vs
+  post-submit-challenge handling, solver submit ownership, OCR unreadable/
+  misread retry and reload policy, `retry_text` markers, attempt caps,
+  refresh/retry policy;
 - identity/isolation requirements per account;
 - egress requirements per target and bypass hosts;
 - timing, wait, mouse, typing, and scroll profiles derived from telemetry;
@@ -198,9 +226,12 @@ Derive executable runtime configuration for every distinct target/template:
 - **Residential proxy egress:** datacenter vs residential/mobile requirement,
   static vs rotating binding, ASN validation, bypass list, relaunch on
   rotation, cooldown on blocks.
-- **CAPTCHA handling:** challenge families, solver capability match from
-  `mcp_uc_list_solvers`, solver priority/order, required secret references,
-  success signals, failure codes, retry/refresh policy.
+- **CAPTCHA handling:** challenge families and `challenge_stage`, solver
+  capability match from `mcp_uc_list_solvers`, solver priority/order, required
+  secret references, success signals, failure codes, submit ownership (does
+  the solver click submit or only fill the answer field), OCR unreadable/
+  rejected retry policy with form reload and `retry_text` markers,
+  post-submit challenge handling, retry/refresh policy.
 - **Stealth features:** navigator/WebGL/canvas/audio patches, host exclusions,
   post-challenge application, tab pruning, foreground behavior.
 - **Human interaction profile:** Bezier cursor path, Langevin micro-tremor,
@@ -224,17 +255,43 @@ Implement the complete route using the project's existing architecture and
 conventions:
 
 1. **Route definition:** target batch model, per-target spec, shared template
-   and overrides, entry URLs, steps, selector tiers, waits, challenge policy,
-   success predicates, post-login objective, evidence/delivery contract,
-   failure taxonomy.
+   and overrides, entry URLs, official domain/redirect rules, ordered pre-step
+   candidate selector lists, strict explicit-selector policy, steps, selector
+   tiers, waits, challenge policy (page challenge, inline form CAPTCHA,
+   post-submit challenge, retries/reloads, `retry_text`), multi-signal success
+   predicate with `failure_url_contains` and `failure_text`, blocked-page
+   markers, post-login objective, evidence/delivery contract, failure taxonomy.
 2. **Runtime implementation:** isolated identity/egress acquisition, browser
    launch, navigation, human-shaped interaction, challenge orchestration,
-   post-login navigation, complete REA evidence capture (HTML, innerHTML,
-   outerHTML, visible text, page evidence, accessibility tree, screenshots,
-   telemetry), report writing, cleanup. Prefer Rust for the runtime, queue,
+   post-login navigation, complete REA evidence capture (all bridge fields
+   including `challenge_stage` and `blocked_page`, plus full-spectrum HAR,
+   API/OpenAPI, DOM/storage, selector maps, anti-bot verdict, accessibility,
+   screenshots, telemetry), report writing, cleanup. Prefer Rust for the runtime, queue,
    state store, and CLI. Use complete error handling and retries; never
    simplify. Never mark a run successful when a required evidence artifact is
    missing, truncated, or undelivered.
+   - Use `strict_explicit: true` on `mcp_uc_locate_element`; on `resolved:
+     false` with `fallback: true`, record `requested_selector` and
+     `fallback_selector` and try the next candidate instead of typing or
+     clicking the fallback.
+   - Before touching the form, capture evidence and branch on
+     `challenge_stage`: clear -> proceed; page_challenge -> resolve and wait
+     until clear before locating fields; inline_form_captcha -> type
+     credentials first, then solve the form's own CAPTCHA; inline_or_page_challenge
+     -> capture the form/snapshot to distinguish the stage; challenge -> inspect
+     evidence before solving. Check `blocked_page.suspected` and configured
+     `blocked_text` before credential submit; rotate egress and cool down on a
+     block instead of submitting.
+   - For an inline form CAPTCHA, run credentials -> solve -> submit. Detect
+     whether the solver already submitted (last solver step reports
+     `submitted`); click submit only when it did not. On no reading or a
+     rejection/retry marker, reload the login page for a fresh challenge and
+     retry up to the configured attempts; do not reuse an unreadable image.
+   - After submit, capture evidence again: handle a post-submit challenge
+     (hCaptcha/Turnstile/reCAPTCHA) before evaluating success, then require
+     multi-signal post-login verification on the official domain. Do not accept
+     a marketing homepage as success just because it shows `Log in`, `Sign up`,
+     or `account_circle Login`.
 3. **Chrome extensions:** verify/install/configure existing extensions; if a
    new solver extension is required, implement it through the extension-forging
    skill and register it in the existing solver catalog.
@@ -266,19 +323,23 @@ Manifest V3 patterns verified through Context7 and live Chrome documentation.
 For every target/account in the batch:
 
 1. Run a canary through the real UC-2-MCP tools with a fresh isolated profile.
-2. Capture the post-login predicate and complete REA evidence at the
+2. Capture the post-login predicate and complete REA inventory at the
    authenticated landing and objective states: `mcp_uc_capture_page_evidence`
    with `include_snapshot: true`, `include_html: true`, and
    `include_text: true`; `mcp_uc_extract_accessibility_tree`;
    `mcp_uc_screenshot` (viewport and full-page); and
-   `mcp_uc_export_telemetry`. The bundle must include `html`, `innerHTML`,
-   `outerHTML`, visible text, forms, storage key names, resource hosts, REA
-   selectors/verdict/live map, accessibility tree, screenshots, and telemetry.
-   If a required artifact is missing or truncated, classify
-   `capture_incomplete` and repair/requeue rather than marking success.
+   `mcp_uc_export_telemetry`. The bundle must include login-form/live selector
+   maps, passive anti-bot verdict, HTML/innerHTML/outerHTML/lengths/hash/
+   truncation, visible text/lengths/truncation, forms, meta, links, scripts,
+   frames, storage keys/sizes, cookie names, DOM summary, resource hosts,
+   post-login verdict, HAR, API/OpenAPI artifacts, accessibility tree,
+   screenshots, and telemetry. If a required artifact is missing or truncated,
+   classify `capture_incomplete` and repair/requeue rather than marking success.
 3. Classify every failure as selector drift, flow drift, challenge failure,
-   unsupported challenge, credential rejection, egress/risk block, post-login
-   predicate mismatch, timeout, or upstream outage.
+   inline-form-CAPTCHA misclassification, unsupported challenge, credential
+   rejection, egress/risk block, official-domain/redirect mismatch, marketing-
+   homepage false positive, post-login predicate mismatch, timeout, or upstream
+   outage.
 4. Apply the smallest route/runtime fix for the classified failure; never
    weaken the route to hide a credential rejection.
 5. Re-run the canary and a shared-template regression check.
@@ -293,7 +354,11 @@ target must have its own canary proof or explicit classified outcome.
 
 - Write a structured route report per target: target, route version, runtime
   profile, attempts, outcome, failure class, evidence paths, telemetry path,
-  duration, delivery status.
+  duration, delivery status, `challenge_stage` handling, strict selector
+  verification (`requested_selector`, resolved selector, `fallback`/`tier`),
+  `blocked_page`/`blocked_text` signals, official-domain/redirect chain,
+  multi-signal post-login verification and `failure_text` markers, solver
+  submit ownership, and OCR attempts/reloads/`retry_text` markers.
 - Deliver complete success evidence bundles and final-failure alerts through
   the selected channel adapter according to the configured destination policy;
   verify landing and pin state when supported; block forbidden destinations.
@@ -312,11 +377,15 @@ target must have its own canary proof or explicit classified outcome.
 
 | Class | Required response |
 | :--- | :--- |
-| Selector missing or wrong node | Re-capture evidence/accessibility tree; update selector tiers/frame path; canary. |
+| Selector missing or wrong node | Re-capture evidence/accessibility tree; update selector tiers/frame path; keep `strict_explicit: true`; canary. |
 | Flow/redirect/modal change | Update route state machine and waits; canary; check shared templates. |
-| Challenge unsupported or failing | Capture full evidence; forge solver/extension; register it; retry within cap. |
+| Challenge unsupported or failing | Capture full evidence including `challenge_stage`; forge solver/extension; register it; retry within cap. |
+| Inline form CAPTCHA treated as page challenge | Re-capture evidence; follow `challenge_stage`; type credentials first, solve pre-submit, click submit only if solver did not submit. |
+| OCR unreadable/misread or CAPTCHA rejected | Reload the login page for a fresh instance, retry up to `attempts`, use `retry_text` markers, and verify the answer was submitted. |
 | Credential rejected after challenge cleared | Mark credential rejected; do not change route or rotate identity to retry it. |
-| Egress/ASN/risk block | Apply cooldown and fresh identity/egress policy; do not hammer. |
+| Egress/ASN/risk block | Confirm `blocked_page`/`blocked_text`; apply cooldown and fresh identity/egress policy; do not hammer. |
+| Official-domain or redirect mismatch | Stop, record observed host/redirect chain, reject lookalike/phishing clone, and repair the entry URL or domain allow-list. |
+| Marketing homepage treated as login success | Require multi-signal authenticated predicate; reject logged-out `Log in`/`Sign up`/`account_circle Login` false positives. |
 | Post-login objective missing | Re-map authenticated navigation; update predicate or objective path. |
 | Required REA evidence missing/truncated | Raise capture limits or re-capture; record unavailable fields; requeue instead of marking success. |
 | Delivery channel missing/unavailable | Resolve from environment/config first; use interactive menu only when available; in unattended mode record `delivery_unconfigured` and continue; report exact missing adapter/permission; do not silently substitute another channel. |
@@ -332,8 +401,13 @@ The route is complete only when all of the following are true:
 - every phase above has been executed, not just planned;
 - every target in the batch has a terminal status with evidence;
 - every route step uses real UC-2-MCP tools and real observed data;
-- every successful target has the complete REA evidence bundle (HTML,
-  innerHTML, outerHTML, visible text, page evidence, accessibility tree,
+- explicit selectors were verified with `strict_explicit: true`, challenge
+  stages were handled according to `challenge_stage`, blocked-page signals were
+  classified before credential submit, and every success was proven by
+  multi-signal verification on the official domain;
+- every successful target has the complete REA capture inventory (bridge
+  fields, DOM/storage/meta/links/scripts/frames/DOM summary/resource hosts/
+  post-login, selector maps, anti-bot verdict, HAR, API/OpenAPI, accessibility,
   screenshots, telemetry) and verified delivery through the selected channel,
   or an explicit unavailable/undelivered record with reason;
 - all challenge, identity, egress, extension, timing, and post-login

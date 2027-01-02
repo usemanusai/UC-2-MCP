@@ -40,7 +40,7 @@ unredacted credentials.
 
 | Input | Source |
 | :--- | :--- |
-| Page captures | `mcp_uc_capture_page_evidence` with `include_snapshot: true`, `include_html: true`, and `include_text: true`; includes `html`, `innerHTML`, `outerHTML`, visible text, forms, storage key names, resource hosts, selectors, and verdicts. |
+| Page captures | `mcp_uc_capture_page_evidence` with `include_snapshot: true`, `include_html: true`, `include_text: true`, `include_har: true`, `include_api: true`, and `include_openapi: true`; includes login-form/live selectors, anti-bot verdict, HTML/innerHTML/outerHTML/lengths/hash/truncation, text/lengths/truncation, forms, meta, links, scripts, frames, storage keys/sizes, cookie names, DOM summary, resource hosts, post-login verdict, plus native HAR 1.2 and API/OpenAPI/GraphQL/WebSocket/SSE artifacts. |
 | Visuals | `mcp_uc_screenshot` (login, challenge states, post-login) as part of the complete REA bundle, never the only capture. |
 | Interaction traces | `mcp_uc_interact_human` calls, timing, paths, results. |
 | Challenge outcomes | `mcp_uc_resolve_challenge` steps, verdicts, hints, solver versions. |
@@ -52,7 +52,8 @@ unredacted credentials.
 
 | Tool | Learning-loop role |
 | :--- | :--- |
-| `mcp_uc_capture_page_evidence` | Primary structured capture: selectors, `html`, `innerHTML`, `outerHTML`, visible text, forms, storage key names, resource hosts, anti-bot verdict, post-login verdict. Always set `include_snapshot: true`, `include_html: true`, and `include_text: true`. |
+| `mcp_uc_capture_page_evidence` | Primary structured capture: login-form/live selectors, anti-bot verdict with `challenge_stage` and `blocked_page`, HTML/innerHTML/outerHTML/lengths/hash/truncation, text/lengths/truncation, forms, meta, links, scripts, frames, storage keys/sizes, cookie names, DOM summary, resource hosts, post-login verdict. Always set `include_snapshot: true`, `include_html: true`, `include_text: true`, `include_har: true`, `include_api: true`, and `include_openapi: true`. |
+| `mcp_uc_capture_network` | Capture redacted HAR 1.2, API/OpenAPI/GraphQL/WebSocket/SSE artifacts for corpus samples and canary states; persist with `output_dir` and record `network_summary`/`body_capture`. |
 | `mcp_uc_screenshot` | Visual corpus for layout/challenge/objective states. |
 | `mcp_uc_export_telemetry` | Timing, tool-call records, solver statistics. |
 | `mcp_uc_interact_human` | Human-shaped action traces and outcomes to learn timing/paths. |
@@ -87,18 +88,38 @@ Normalize every sample to one schema before storage:
     "html_ref": "path-or-hash",
     "innerHTML_ref": "path-or-hash",
     "outerHTML_ref": "path-or-hash",
+    "har_ref": "path-or-hash-or-capture-error",
+    "api_openapi_ref": "path-or-hash-or-capture-error",
     "forms": [],
     "frames": [],
     "storage_key_names": [],
     "resource_hosts": [],
-    "verdict": {}
+    "verdict": {},
+    "challenge_stage": null,
+    "blocked_page": {},
+    "selector_verification": {
+      "strict_explicit": true,
+      "requested_selector": null,
+      "resolved_selector": null,
+      "fallback": false
+    },
+    "official_domain": null,
+    "post_login_verification": {
+      "signals": [],
+      "failure_markers": [],
+      "marketing_false_positive_guard": true
+    }
   },
   "challenge": {
     "family": null,
     "signals": [],
     "attempts": [],
     "success_signal": null,
-    "failure_codes": []
+    "failure_codes": [],
+    "stage": null,
+    "submit_owner": null,
+    "retry_markers": [],
+    "reload_count": 0
   },
   "interaction": {
     "typing": {},
@@ -117,11 +138,13 @@ Redact secrets before writing the sample; keep only key names and references.
 
 ### 1. Capture continuously
 
-- On every route canary/attempt, collect the complete REA capture bundle:
-  `html`, `innerHTML`, `outerHTML`, visible text, forms, storage key names,
-  resource hosts, selectors, verdicts, accessibility tree, screenshots,
-  challenge results, interaction timings, and telemetry. Never collect
-  screenshot-only samples by default.
+- On every route canary/attempt, collect the complete REA capture inventory:
+  login-form/live selector maps, anti-bot verdict, HTML/innerHTML/outerHTML/
+  lengths/hash/truncation, visible text/lengths/truncation, forms, meta,
+  links, scripts, frames, storage keys/sizes, cookie names, DOM summary,
+  resource hosts, post-login verdict, HAR, API/OpenAPI, accessibility tree,
+  screenshots, challenge results, interaction timings, and telemetry. Never
+  collect screenshot-only samples by default.
 - Label outcomes from the route report (login success, credential rejected,
   challenge failed, egress block, infra timeout, objective reached).
 - Store only samples that meet retention/authorization policy.
@@ -131,20 +154,33 @@ Redact secrets before writing the sample; keep only key names and references.
 Derive reusable features:
 
 - DOM/form signatures and selector stability across runs;
+- strict explicit-selector fallback rate and fallback-selector mismatch rate;
 - frame/iframe structure and modal/overlay patterns;
-- challenge family signatures (visual, widget, verdict codes, token fields);
+- challenge family signatures (visual, widget, verdict codes, token fields),
+  `challenge_stage` distribution, inline-vs-page misclassification rate,
+  submit ownership (`submitted` flag), and OCR no-reading/rejection/reload
+  outcomes;
+- blocked-page signal rate and correlation with egress/ASN changes;
 - timing distributions for load, click, type, challenge solve, redirect;
 - cursor/scroll/typing profiles correlated with success;
 - solver path success rates by family/host/version;
+- post-login verification signal counts, localized failure-marker matches,
+  official-domain redirect mismatches, and marketing-homepage false positives;
 - failure signatures that precede drift or risk blocks.
 
 ### 3. Propose strategy candidates
 
 Generate candidate adjustments only from evidence, for example:
 
-- selector tier/order changes when a tier fails repeatedly;
+- selector tier/order changes when a tier fails repeatedly or strict explicit
+  matching rejects fallbacks;
 - wait/timeout adjustments from observed latency percentiles;
-- challenge solver choice/order from per-family success rates;
+- challenge stage routing, solver choice/order, submit ownership handling, and
+  OCR reload/`retry_text` adjustments from per-family success rates;
+- blocked-page marker and egress rotation/cooldown adjustments from block
+  correlations;
+- official-domain verification and multi-signal success-predicate adjustments
+  from redirect and marketing-false-positive samples;
 - stealth timing or host exclusions from risk-block correlations;
 - interaction timing/path adjustments from successful traces;
 - retry/cooldown adjustments from failure clusters.
@@ -170,9 +206,10 @@ Promote a candidate to canary only after offline evaluation passes:
 2. Run the affected route flow with `mcp_uc_navigate` and challenge/objective
    tools as needed.
 3. Capture `mcp_uc_capture_page_evidence` with `include_snapshot: true`,
-   `include_html: true`, and `include_text: true`, plus
-   `mcp_uc_extract_accessibility_tree`, `mcp_uc_screenshot`, and
-   `mcp_uc_export_telemetry`.
+   `include_html: true`, `include_text: true`, `include_har: true`,
+   `include_api: true`, and `include_openapi: true`, plus
+   `mcp_uc_capture_network`, `mcp_uc_extract_accessibility_tree`,
+   `mcp_uc_screenshot`, and `mcp_uc_export_telemetry`.
 4. Compare against baseline canary on the same target/conditions.
 5. Promote only if canary improves/meets target without regression; otherwise
    roll back and record the failed experiment.
@@ -191,6 +228,10 @@ Promote a candidate to canary only after offline evaluation passes:
 - Never use unredacted credentials, cookies, or tokens as training features.
 - Never learn 'solve credential rejection' by weakening login checks; label
   credential rejections separately and keep them out of route-strategy reward.
+- Never label a logged-out marketing homepage, an unresolved challenge, or a
+  blocked-page response as login success; quarantine contradictory samples.
+- Keep localized rejection banners in `failure_text` labels rather than
+  treating them as generic selector or challenge failures.
 - Never modify production solver/extension code without replay + canary.
 - Record provenance for every model/solver/config version.
 

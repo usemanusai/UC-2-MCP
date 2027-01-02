@@ -19,6 +19,7 @@ use uc_browser::{Browser, CdpSession, DeviceFingerprint};
 use uc_personas::Persona;
 
 use crate::error::{ToolResult, UcMcpError};
+use crate::network_capture::NetworkRecorder;
 
 /// One live Chrome instance and the CDP page attached to it.
 pub struct BrowserSession {
@@ -54,6 +55,8 @@ pub struct BrowserSession {
     pub launched_at: DateTime<Utc>,
     /// Number of tool calls served by this session.
     pub calls: u64,
+    /// Session-wide CDP network recorder (HAR/API/OpenAPI source).
+    pub network: NetworkRecorder,
 }
 
 impl BrowserSession {

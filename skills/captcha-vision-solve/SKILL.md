@@ -1,7 +1,8 @@
 ---
 name: captcha-vision-solve
 description: "Invoke this skill when an image-grid CAPTCHA blocks an authorized engagement and the installed solver extension did not produce a token: reCAPTCHA v2 or enterprise image challenges, hCaptcha image challenges, or any widget that asks you to select tiles. Drive the widget with screenshots and coordinate clicks, read the result from the DOM, and report honestly when the family is not solvable this way."
-mcps: uc
+metadata:
+  mcps: uc
 ---
 
 # CAPTCHA vision solve (image grids, no solver API)
@@ -125,12 +126,44 @@ correct answer.
 `claude_proxy_bridge`, `provider_api`) with its own fields, so read the step that
 actually produced the token instead of the top-level boolean alone.
 
+## Text-image CAPTCHA, OCR misreads, and submit ownership
+
+A distorted text CAPTCHA next to a login form follows the same evidence-first
+discipline as an image grid, with four extra checks:
+
+1. **Stage first.** Call `mcp_uc_capture_page_evidence` and read
+   `challenge_stage.stage`. `inline_form_captcha` means the CAPTCHA belongs to
+   the login form: type the username and password first, then solve the image,
+   then submit. Do not run a page-challenge solve before the form is filled.
+2. **Read once, answer once.** Screenshot the CAPTCHA image at the largest
+   viewport scale available and read the characters in one pass. If the image
+   is distorted or the reading is uncertain, do not guess repeatedly against
+   the same image.
+3. **Detect no-reading and rejection.** Treat an empty OCR reading as
+   `ocr_unreadable`: reload the login page for a fresh image and retry up to
+   the route's `attempts` cap. Match the site's rejection text against the
+   configured `retry_text` markers (for example incorrect/invalid/wrong/
+   captcha was incorrect); on a match, reload for a fresh challenge and retry
+   instead of resubmitting the same answer. Record every attempt, reading, and
+   marker in the report.
+4. **Check submit ownership.** OCR paths may type the answer and click the
+   form's submit control themselves; extension paths may only fill the answer
+   field. Inspect the last solver step's `submitted` flag. Click the form's
+   submit control only when the solver did not submit, then capture evidence
+   again and check for a post-submit challenge before evaluating login success.
+
+After the challenge clears, still verify the login outcome on the official
+domain with multiple signals and configured `failure_url_contains`/`failure_text`
+markers. A cleared CAPTCHA is not proof that the credentials were accepted.
+
 ## Reporting
 
-A cleared CAPTCHA is not a finding. Record it as an obstacle overcome, with the family, the
-number of attempts, and whether a solver extension or this playbook produced the token. If
-the family is one of the unsolvable ones above, record that too - an honest "blocked by
-managed challenge, egress ASN is the deciding variable" is worth more than a fabricated
-success, and it tells the operator exactly what to change.
+A cleared CAPTCHA is not a finding. Record it as an obstacle overcome, with the family,
+`challenge_stage`, the number of attempts (including reloads after no reading or rejection),
+the rejection markers observed, whether the solver or the route clicked submit, and whether
+a solver extension or this playbook produced the token. If the family is one of the
+unsolvable ones above, record that too - an honest "blocked by managed challenge, egress ASN
+is the deciding variable" is worth more than a fabricated success, and it tells the operator
+exactly what to change.
 
 Never report a token you did not observe in the response field.

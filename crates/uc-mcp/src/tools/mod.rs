@@ -10,6 +10,7 @@ pub mod challenge;
 pub mod evidence;
 pub mod interact;
 pub mod locate;
+pub mod network;
 pub mod proxy;
 pub mod seed;
 pub mod solvers;

@@ -27,7 +27,7 @@ Real Chrome, human-shaped input, patched fingerprints, and a challenge resolver 
 - **Element resolution that survives redesigns.** Explicit selector, then a 9,936-selector heuristic corpus, then DOM tree search, then the REA extension's live selector map.
 - **Challenges with a paper trail.** In-browser solving, a local CPU OCR tier for text CAPTCHAs, six Chrome Web Store resolvers (the REA capture suite is loaded for locator capture, not CAPTCHA solving), a Claude proxy bridge health probe, then provider APIs - each path reports its own outcome, and the outcome is read back from the page rather than taken from the solver's word.
 - **Egress control.** Proxy rotation, residential ASN validation, and a per-task recording proxy.
-- **Evidence.** PNG screenshots and a SQLite tool-call ledger, exportable as JSON or CSV.
+- **Evidence.** PNG screenshots, a SQLite tool-call ledger exportable as JSON or CSV, and native CDP network capture that produces redacted HAR 1.2, an API endpoint inventory with inferred schemas, and OpenAPI 3.1 from the launch document through XHR/fetch, WebSockets, and server-sent events.
 - **No reimplementation.** Every tool delegates to an existing [UC-2](https://github.com/usemanusai/UC-2) crate and adds only the MCP surface: typed JSON schemas, session lifetime, and telemetry.
 
 ---
@@ -99,25 +99,26 @@ The lab, with the target pages these clips run against:
 | **Real Chrome, not a headless shell** | Launches branded Chrome with stealth flags and an isolated profile, headless or headful under `Xvfb`. |
 | **Isolated device fingerprints** | Every profile gets its own persistent device identity (User-Agent, platform, locale/timezone, screen/viewport, device scale, hardware concurrency/memory, WebGL vendor/renderer, deterministic canvas/audio noise seeds) stored in `uc-device-fingerprint.json`. Fresh profiles get a fresh identity; the same profile keeps its identity. Native CDP overrides apply at launch and the stealth payload registers for every new document. |
 | **Human-shaped input** | Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling, drawn from a 200-personality catalogue. |
-| **Element resolution that survives redesigns** | Explicit selector, then a 9,936-selector heuristic corpus, then DOM tree search, then the REA extension's live selector map. |
-| **Challenge handling with a paper trail** | In-browser solving, a local CPU OCR tier for text CAPTCHAs, six Chrome Web Store resolvers (the REA capture suite is for locator capture, not CAPTCHA solving), a Claude proxy bridge health probe, then provider APIs - each path reports its own outcome. |
+| **Element resolution that survives redesigns** | Explicit selector, then a 9,936-selector heuristic corpus, then DOM tree search, then the REA extension's live selector map. An explicit selector that misses is rejected under `strict_explicit` (default) with `fallback: true` and the requested/fallback selectors instead of silently using a lookalike element. |
+| **Challenge handling with a paper trail** | In-browser solving, a local CPU OCR tier for text CAPTCHAs, six Chrome Web Store resolvers (the REA capture suite is for locator capture, not CAPTCHA solving), a Claude proxy bridge health probe, then provider APIs - each path reports its own outcome. `challenge_stage` separates page challenges from inline form CAPTCHAs, and `blocked_page` flags block-page/egress markers before credentials are submitted. |
 | **Egress control** | Proxy rotation, residential ASN validation, and a per-task recording proxy. |
-| **Evidence** | PNG screenshots and a SQLite tool-call ledger, exportable as JSON or CSV. |
+| **Evidence** | PNG screenshots, a SQLite tool-call ledger exportable as JSON or CSV, and native CDP network capture producing redacted HAR 1.2, API/OpenAPI schemas, and WebSocket/SSE artifacts. Page evidence also reports `challenge_stage` and `blocked_page` diagnostics. |
 
 ## Tools
 
 | Tool | What it does |
 | :--- | :--- |
-| `mcp_uc_browser_launch` | Starts Chrome with an isolated profile, a per-profile device fingerprint, the egress proxy, and a CDP page session. Native CDP overrides (User-Agent, timezone, locale, screen/viewport, hardware) are applied before the first navigation. `fingerprint_patches`, `fingerprint_webgl`, `fingerprint_canvas`, and `fingerprint_audio` override the stealth payload; `proxy_bypass` adds Chrome `--proxy-bypass-list` host patterns. A headless launch never advertises HeadlessChrome or an 800x600 screen; tabs opened by extensions are pruned and the driven tab is brought to the front (`user_agent`, `headless_user_agent_patched`, `tabs_before_prune`, `tabs_after_prune`, `primary_tab`, `foreground`, `fingerprint`, `fingerprint_applied`). |
+| `mcp_uc_browser_launch` | Starts Chrome with an isolated profile, a per-profile device fingerprint, the egress proxy, and a CDP page session. Native CDP overrides (User-Agent, timezone, locale, screen/viewport, hardware) are applied before the first navigation, and `Network.enable` is issued before the launch navigation so the session recorder captures the document, XHR/fetch, WebSocket, and SSE traffic. `fingerprint_patches`, `fingerprint_webgl`, `fingerprint_canvas`, and `fingerprint_audio` override the stealth payload; `proxy_bypass` adds Chrome `--proxy-bypass-list` host patterns. A headless launch never advertises HeadlessChrome or an 800x600 screen; tabs opened by extensions are pruned and the driven tab is brought to the front (`user_agent`, `headless_user_agent_patched`, `tabs_before_prune`, `tabs_after_prune`, `primary_tab`, `foreground`, `fingerprint`, `fingerprint_applied`, `network_capture`). |
 | `mcp_uc_browser_stealth` | Applies the session fingerprint stealth payload (navigator/WebGL/canvas/audio) to the current document and every later one. `apply_patches: false` registers a no-op, `exclude_hosts` keeps the patches off named hosts, and `patch_webgl`/`patch_canvas`/`patch_audio` override individual patches for this call. The canvas and WebGL perturbation is itself a risk signal, so a solver can launch with `UC_FINGERPRINT_PATCHES=0` and apply this after the captcha rather than before it. |
-| `mcp_uc_locate_element` | Four-tier resolution: explicit selector, 9,936-selector corpus, DOM tree search, REA live selector map; `frame_path` (numeric iframe indexes) restricts resolution to one iframe path. |
+| `mcp_uc_locate_element` | Four-tier resolution: explicit selector, 9,936-selector corpus, DOM tree search, REA live selector map; `frame_path` (numeric iframe indexes) restricts resolution to one iframe path. When `explicit_selector` is supplied, `strict_explicit` (default `true`) rejects a lower-tier fallback with `resolved: false`, `fallback: true`, `requested_selector`, `fallback_selector`, `rejected_selector`, and a rejection entry in `attempts` instead of silently accepting a different element. Set `strict_explicit: false` to keep the fallback resolved and receive the same fallback metadata additively. |
 | `mcp_uc_extract_accessibility_tree` | Returns the page's accessibility node graph, with `max_depth` derived from parent links. |
 | `mcp_uc_interact_human` | Bézier cursor paths, Langevin micro-tremor, Gaussian WPM keystrokes, fBm scrolling; selector actions resolve in the main document and same-origin iframes. |
 | `mcp_uc_resolve_challenge` | In-browser solving, the local CPU OCR tier, the solver extensions, the Claude proxy bridge health probe, then provider APIs. For `captcha_kind: "slider"` the `inpainting-slider` extension locates the gap, publishes the target and handle geometry on `#uc-inpainting-slider-status`, and the tool drives the trusted pointer through XTest (`xdotool`) when available or CDP `Input.dispatchMouseEvent` otherwise, reporting the extension's verdict under `slider`. |
 | `mcp_uc_configure_proxy` | Loads and rotates proxies (`mode` must be `static` or `rotating`), validates residential ASN quality, reports the egress binding. Rejects credentialed entries; chain through `scripts/residential-egress-proxy.js --allow-no-auth --upstream`. |
 | `mcp_uc_seed_session` | Writes Chrome `Preferences`, downloads and installs solver packages, prepares an isolated profile. |
 | `mcp_uc_list_solvers` | Lists the solver extensions with their capabilities, host scopes, and required credentials. Merges the external registry over the built-in catalogue once per process and reports whether that succeeded. |
-| `mcp_uc_capture_page_evidence` | Asks the REA extension for the login form's six-strategy selectors and the passive anti-bot verdict, as one evidence record. `include_snapshot` adds the page's `innerHTML`/`outerHTML`, visible text, every form, storage key names, resource hosts, and a post-login verdict. When REA does not answer and `allow_dom_fallback` is on (default), the same verdict, selectors, and snapshot are read from the DOM over CDP and the record reports `"solver": "dom-probe"` with the bridge error in `fallback_reason`; the live selector map is REA-only and reported as unavailable. |
+| `mcp_uc_capture_page_evidence` | Asks the REA extension for the login form's six-strategy selectors and the passive anti-bot verdict, as one evidence record. `challenge_stage` classifies where a challenge sits (`clear`, `page_challenge`, `inline_form_captcha`, `inline_or_page_challenge`, `challenge`) with `recommended_action`, matched categories, blocking/requires-human flags, and whether a login form was captured; mixed page+inline signals stay on the page-challenge path. `blocked_page` reports block-page/egress markers found in the title and challenge summary (`suspected`, `signals`, `recommended_action`, `sources_examined`) as a diagnostic to combine with route-level `blocked_text`. `include_snapshot` adds the page's `innerHTML`/`outerHTML`, visible text, every form, storage key names, resource hosts, and a post-login verdict. `include_har`, `include_api`, and `include_openapi` add the redacted network artifacts (`har`, `api`, `openapi`, `network_summary`, `body_capture`), with optional `output_dir` files and `max_body_bytes`/`max_network_entries` caps. When REA does not answer and `allow_dom_fallback` is on (default), the same verdict, selectors, and snapshot are read from the DOM over CDP and the record reports `"solver": "dom-probe"` with the bridge error in `fallback_reason`; the live selector map is REA-only and reported as unavailable. |
+| `mcp_uc_capture_network` | Captures the session's live network traffic as a redacted HAR 1.2 document, an API endpoint inventory with inferred request/response schemas, and an OpenAPI 3.1 document. The CDP Network domain is enabled at launch, so capture spans the launch document, XHR/fetch, WebSockets, and server-sent events. Response bodies are fetched with `Network.getResponseBody` while Chrome holds them and redacted before output; `include_har`, `include_api`, `include_openapi`, and `include_response_bodies` default to true, `max_body_bytes` defaults to 2 MB, `max_entries` overrides the 1,000-entry cap, `navigate_url` optionally navigates first, `reset` clears the recorder afterward, and `output_dir` writes `har.json`, `api.json`, and `openapi.json`. |
 | `mcp_uc_export_telemetry` | Exports tool-call records and solver statistics as JSON or CSV. |
 | `mcp_uc_navigate` | Navigates and waits for `readyState === "complete"`. |
 | `mcp_uc_screenshot` | Captures a PNG inline or to disk for evidence binding; `full_page` captures the full scrollable page. |
@@ -352,6 +353,18 @@ passes configuration through the `env` block of its `mcp_servers` row.
 - **The local OCR tier needs its Python dependencies.** Without `rapidocr`
   *and* `onnxruntime` installed it reports no reading and the switchboard falls
   through to the next path.
+- **Explicit selectors are strict by default.** `mcp_uc_locate_element` with
+  `explicit_selector` rejects a topological or lower-tier fallback when
+  `strict_explicit` is `true` (the default), returning `resolved: false`,
+  `fallback: true`, `requested_selector`, `fallback_selector`, and
+  `rejected_selector`. Callers that intentionally accept a fallback must pass
+  `strict_explicit: false`; the fallback metadata is still attached.
+- **Challenge stage and blocked-page signals are diagnostics.** `challenge_stage`
+  classifies the extension verdict into clear, page, inline-form, inline-or-page,
+  or generic stages, and mixed page+inline signals stay on the page-challenge
+  path. `blocked_page` only examines the title and challenge summary; a route
+  must combine it with configured `blocked_text` and the URL before classifying
+  an egress or risk block.
 - **Cross-origin iframe interaction is coordinate-based.** `mcp_uc_locate_element`
   searches every frame and honors `frame_path`; selector-based
   `mcp_uc_interact_human` actions work in the main document and same-origin
@@ -386,15 +399,15 @@ and works with any AI coding agent that can read a skill folder and call the
 | `autonomous-multi-target-route-synthesis` | Map and build a complete login route for one target or a batch/list of targets, then iterate from evidence. |
 | `autonomous-capability-audit` | Derive fingerprint, stealth, egress, challenge, extension, and interaction requirements from live tool evidence. |
 | `autonomous-challenge-forge` | Detect unseen/failing challenges, capture evidence, forge or adapt a solver, replay, register, and fall back. |
-| `autonomous-self-healing-route` | Classify route drift, patch minimally, canary, and roll back on regression. |
+| `autonomous-self-healing-route` | Classify route drift (including strict selector fallback, challenge-stage, blocked-page, OCR-retry, official-domain, and marketing-false-positive classes), patch minimally, canary, and roll back on regression. |
 | `autonomous-identity-egress-lattice` | Allocate one unique profile/fingerprint/egress binding per account attempt and clean it up. |
 | `autonomous-capture-learning-loop` | Turn REA captures, screenshots, and telemetry into a redacted corpus and validate strategy improvements. |
-| `autonomous-objective-navigator` | Reach and verify the post-login objective, capture complete REA evidence including HTML/innerHTML/outerHTML at landing and objective states, and deliver through the selected channel. |
+| `autonomous-objective-navigator` | Reach and verify the post-login objective, capture the complete REA inventory (HTML/innerHTML/outerHTML, DOM/storage/meta/links/scripts/frames, selectors, anti-bot, HAR, API/OpenAPI, accessibility, screenshots, telemetry) at landing and objective states, and deliver through the selected channel. |
 | `autonomous-bulk-scheduler` | Run a durable queue with leases, retries, cooldowns, heartbeats, crash recovery, and safe backup/requeue for incomplete evidence or delivery. |
 | `autonomous-evidence-delivery` | Deliver complete evidence bundles and failure alerts through any channel adapter resolved from environment variables/config first (chat, email, webhook, object storage, filesystem, custom), with an optional interactive menu fallback, allow-lists, verification, and optional pinning. |
 | `autonomous-credential-intake` | Discover, receive, parse (text/files/databases/documents/archives/images/OCR), normalize, deduplicate, validate, and quarantine credentials from any configured source channel. |
-| `autonomous-full-login-route` | Run the complete A-Z route pipeline from intake through mapping, audit, implementation, full REA capture, verification, channel-agnostic delivery, and deployment. |
-| `autonomous-rea-full-capture` | Export the full live REA capture bundle, including authenticated routes, HTML/innerHTML/outerHTML, visible text, forms, selectors, screenshots, accessibility, and telemetry. |
+| `autonomous-full-login-route` | Run the complete A-Z route pipeline from intake through mapping, audit, implementation, full REA capture, verification, channel-agnostic delivery, and deployment, with strict explicit-selector checks, challenge-stage handling, blocked-page classification, OCR reload/`retry_text` handling, solver submit ownership, and multi-signal official-domain success verification. |
+| `autonomous-rea-full-capture` | Export the full live REA capture inventory, including authenticated routes, HAR, API/OpenAPI, DOM/storage/meta/links/scripts/frames, HTML/innerHTML/outerHTML, visible text, selectors, anti-bot verdicts, screenshots, accessibility, and telemetry. |
 | `autonomous-reinforcement-learning` | Turn real captures into a provenance-tagged corpus and mathematically evaluate/adapt challenge and route policies with replay, canary, and rollback. |
 | `autonomous-captcha-extension-forge` | Build a complete Manifest V3 CAPTCHA solver extension, verify it live, package it, and register it in the solver catalog. |
 
@@ -407,13 +420,14 @@ through Settings → MCP & plugins. After editing a canonical skill, run
 trigger eval prompts live in `evals/evals.json`. The existing
 `skills/captcha-vision-solve/` skill remains available for image-grid
 fallbacks. Skills are target- and channel-agnostic: evidence capture defaults
-to the full REA bundle (HTML, innerHTML, outerHTML, page evidence,
-accessibility, screenshots, telemetry), and delivery resolves the channel from
-environment variables/config first (for example `UC_DELIVERY_CHANNEL`,
-`UC_DELIVERY_ADAPTER`, `UC_DELIVERY_DESTINATION`, `UC_EVIDENCE_CAPTURE_MODE`,
-and `UC_INTAKE_SOURCES`) with an optional interactive menu fallback instead of
-assuming Telegram. Unattended runs record `delivery_unconfigured` rather than
-waiting for input.
+to the complete REA inventory (HAR, API/OpenAPI, DOM/storage/meta/links/
+scripts/frames, HTML/innerHTML/outerHTML, visible text, selectors, anti-bot
+verdicts, accessibility, screenshots, telemetry), and delivery resolves the
+channel from environment variables/config first (for example
+`UC_DELIVERY_CHANNEL`, `UC_DELIVERY_ADAPTER`, `UC_DELIVERY_DESTINATION`,
+`UC_EVIDENCE_CAPTURE_MODE`, and `UC_INTAKE_SOURCES`) with an optional
+interactive menu fallback instead of assuming Telegram. Unattended runs record
+`delivery_unconfigured` rather than waiting for input.
 
 ## Deploying into ARTEX
 
@@ -505,11 +519,11 @@ The values must be the **qualified** names. ARTEX matches these lists with
 ## Development
 
 ```bash
-cargo test -p uc-mcp                                 # 95 unit tests
+cargo test -p uc-mcp                                 # 116 unit tests
 python -m unittest discover -s services/egress-mesh -p 'test_*.py'  # 4 egress bridge tests
-node scripts/mcp-smoke.js target/debug/uc-mcp        # 104 MCP conformance checks
-node scripts/mcp-http-e2e.js target/debug/uc-mcp     # 12 HTTP transport and CLI checks
-node scripts/mcp-browser-e2e.js target/debug/uc-mcp  # 46 real-browser checks
+node scripts/mcp-smoke.js target/debug/uc-mcp        # 111 MCP conformance checks
+node scripts/mcp-http-e2e.js target/debug/uc-mcp     # 13 HTTP transport and CLI checks
+node scripts/mcp-browser-e2e.js target/debug/uc-mcp  # 54 real-browser checks
 node scripts/mcp-solver-e2e.js target/debug/uc-mcp   # 29 solver-extension checks
 ```
 
@@ -523,10 +537,12 @@ starts the server with `--transport http`, and drives `initialize`,
 
 `scripts/mcp-browser-e2e.js` serves a local login page and drives a real headless
 Chrome through the tools: launch, stealth (asserting `navigator.webdriver` is
-`false`), the first three locator tiers, iframe resolution and interaction,
-typing with human WPM timing, a Bézier click, a scroll, the accessibility tree
-with `max_depth`, inline and full-page PNG screenshots, navigation, and
-teardown. It needs a Chrome installation and takes about thirty seconds.
+`false`), the first three locator tiers, strict explicit-selector rejection and
+permissive fallback metadata, iframe resolution and interaction, typing with
+human WPM timing, a Bézier click, a scroll, the accessibility tree with
+`max_depth`, inline and full-page PNG screenshots, navigation, evidence
+`challenge_stage`/`blocked_page` checks on a normal and an access-denied page,
+and teardown. It needs a Chrome installation and takes about thirty seconds.
 
 `scripts/mcp-solver-e2e.js` downloads the Raptor Turnstile and Captcha Helper
 packages from the Chrome Web Store, seeds a profile with them, launches Chrome,
@@ -548,13 +564,14 @@ crates/uc-mcp/src/
 ├── display.rs     Xvfb display lifecycle for headful launches
 ├── error.rs       error taxonomy and JSON-RPC mapping
 ├── frame.rs       frame-aware script evaluation for iframe resolution and interaction
+├── network_capture.rs  CDP Network recorder, HAR 1.2, API/OpenAPI, redaction
 ├── redact.rs      URL and credential redaction for tool output
 ├── session.rs     browser session registry
 ├── state.rs       shared server state
 ├── telemetry.rs   SQLite tool-call ledger and export
 ├── transport.rs   STDIO and Streamable HTTP
 ├── server.rs      tool registry and handshake metadata
-└── tools/         one module per UC-2 subsystem, plus solvers.rs
+└── tools/         one module per UC-2 subsystem, plus network.rs and solvers.rs
 ```
 
 ### Notes on the design document

@@ -47,6 +47,86 @@ never read, only names and sizes - because a snapshot lands in an evidence row.
 The post-login verdict is a heuristic that lists the signals it fired on, so a
 caller can disagree with it instead of trusting it blindly.
 
+## Explicit-selector strictness, challenge stages, and blocked-page signals
+
+Three live-tested route failures shaped the current tool contract without
+changing the default happy path:
+
+- **An explicit selector is a promise.** The four-tier locator can recover
+  from a missing selector by falling back to the corpus, DOM search, or live
+  map, which is useful when a caller has no selector and dangerous when a
+  caller names one. `mcp_uc_locate_element` therefore takes `strict_explicit`
+  (default `true`). When `explicit_selector` does not resolve and a lower tier
+  matches something else, the result keeps the fallback evidence but reports
+  `resolved: false`, `fallback: true`, `requested_selector`,
+  `fallback_selector`, `rejected_selector`, and a rejection entry in
+  `attempts`. Setting `strict_explicit: false` preserves the old resolved
+  fallback and attaches the same metadata, so callers can inspect a fallback
+  without acting on it.
+- **A page challenge and an inline form CAPTCHA are different states.** The
+  extension's passive verdict reports signals for the whole page, so an image
+  or text CAPTCHA embedded in the login form can arrive with the same flags as
+  a Cloudflare/Turnstile interstitial. `mcp_uc_capture_page_evidence` adds
+  `challenge_stage` with `stage` (`clear`, `page_challenge`,
+  `inline_form_captcha`, `inline_or_page_challenge`, or `challenge`),
+  `recommended_action`, matched inline/page categories, blocking and
+  requires-human flags, and whether a login form was captured. Mixed page and
+  inline signals stay on the page-challenge path so a page widget is never
+  skipped. The route skills type credentials before solving an inline CAPTCHA,
+  reload for a fresh challenge when OCR returns no reading or a rejection
+  marker, honor `retry_text` markers, and click submit only when the solver
+  did not already submit.
+- **Block pages are not selector or credential failures.** `blocked_page` in
+  the evidence record reports `suspected`, the matched `signals`,
+  `recommended_action`, and `sources_examined` from the page title and the
+  extension's challenge summary. It is explicitly a diagnostic, not an
+  authoritative verdict: routes combine it with configured `blocked_text` and
+  the login URL before classifying an egress/risk block, rotating egress, and
+  cooling down. The bundled skills also require multi-signal post-login
+  verification on the official domain with `failure_url_contains` and
+  `failure_text` markers (including localized rejection banners), because a
+  logged-out marketing homepage can show `Log in`, `Sign up`, and
+  `account_circle Login` links without authenticating the session.
+
+The challenge-stage, blocked-page, and selector-strictness behavior is covered
+by unit tests in `crates/uc-mcp/src/tools/locate.rs` and
+`crates/uc-mcp/src/tools/evidence.rs`; the route, healing, capture, learning,
+scheduling, and delivery skills encode the matching recovery procedures.
+
+## Native HAR, API, and OpenAPI capture
+
+The REA capture extension answers four bridge commands (login form, challenge
+verdict, live selector map, and page snapshot); it does not expose an export
+command for network traffic. HAR 1.2, the API endpoint inventory, and OpenAPI
+3.1 are therefore captured natively in `crates/uc-mcp/src/network_capture.rs`
+over the CDP `Network` domain. `mcp_uc_browser_launch` enables the domain before
+the first navigation, and every session carries a `NetworkRecorder` that ingests
+buffered events at each tool boundary (`note_call`). `mcp_uc_capture_network`
+pumps any remaining events, fetches response bodies with
+`Network.getResponseBody` while Chrome still holds them, and builds the
+artifacts; `mcp_uc_capture_page_evidence` exposes the same artifacts through
+`include_har`, `include_api`, and `include_openapi`.
+
+The HAR 1.2 output preserves redirect hops as separate entries, request and
+response headers, cookies, query/form parameters, timings, HTTP protocol, remote
+IP, resource type, and captured response bodies. The API inventory groups
+requests by origin, method, and inferred path template (numeric, UUID, and
+hex identifiers become `{id}` parameters), infers JSON/form/query schemas from
+captured samples, detects GraphQL operations, and records WebSocket handshakes,
+frames, and EventSource messages. The OpenAPI 3.1 document is generated from
+the same grouped endpoints, with path/query parameters, request bodies,
+response schemas, and inferred security schemes (Bearer, Basic, API-key, and
+cookie).
+
+Redaction happens before any artifact leaves the module: sensitive headers
+(`Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key`,
+and token headers), cookies, sensitive query/form keys, sensitive JSON keys
+(including camelCase forms such as `accessToken`), URL query values, and
+`Bearer` tokens are replaced with `<REDACTED>`. Storage and cookie *values* are
+never returned; HAR cookie entries carry names with redacted values. Response
+bodies are fetched on demand, so a body that Chrome has already evicted is
+reported with a `_error` on that HAR content instead of being fabricated.
+
 The catalogue itself is no longer only what this build compiled in.
 `mcp_uc_list_solvers` merges the index published by
 `usemanusai/uc-solver-registry` over the built-in records, once per process. The

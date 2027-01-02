@@ -58,9 +58,13 @@ Trigger this skill when any of these is observed:
 - `mcp_uc_resolve_challenge` returns `resolved: false`, an unknown
   `captcha_kind`, an unsupported family, or a step with `error`/`hint`.
 - `mcp_uc_capture_page_evidence` reports a challenge/anti-bot verdict whose
-  family is not covered by `mcp_uc_list_solvers`.
+  family is not covered by `mcp_uc_list_solvers`, or whose
+  `challenge_stage.stage` is `page_challenge`, `inline_form_captcha`,
+  `inline_or_page_challenge`, or `challenge`.
 - The route stays on a challenge page after solver attempts, or a widget
   reappears with new images/state.
+- An inline form CAPTCHA is treated as a page challenge, an OCR reading is
+  empty/misread, or a solver fills the answer but does not submit it.
 - A previously working solver path starts returning risk or rejection codes.
 
 Before triggering a forge, always run `mcp_uc_list_solvers` and inspect
@@ -72,7 +76,8 @@ host.
 Do not reload or close the session until the evidence is captured. Capture:
 
 1. `mcp_uc_capture_page_evidence` with snapshot enabled: selectors, snapshot,
-   forms, storage key names, resource hosts, passive verdict.
+   forms, storage key names, resource hosts, passive verdict,
+   `challenge_stage`, and `blocked_page` signals.
 2. `mcp_uc_screenshot` of the challenge widget/page at full viewport.
 3. `mcp_uc_extract_accessibility_tree` for iframe/ignored nodes and roles.
 4. `mcp_uc_export_telemetry` for timing and prior solver steps.
@@ -92,18 +97,27 @@ Classify using observed behavior, not only visual appearance:
 | :--- | :--- | :--- |
 | Image grid with prompt/tile selection | `image_grid` | Extension or vision/coordinate clicks. |
 | Slider/puzzle with handle + gap + verify code | `slider` | Solver extension + trusted pointer path. |
-| Text image / distorted characters | `text_ocr` | OCR tier with verification semantics. |
+| Text image / distorted characters | `text_ocr` | OCR tier with verification semantics; reload for a fresh image when unreadable or rejected, detect OCR misreads, and track whether the solver or route submits. |
 | Checkbox/iframe token widget | `turnstile` / `recaptcha` / `hcaptcha` | Solver extension or provider; token readback. |
 | Managed interstitial with no puzzle | `managed` | Egress reputation/fingerprint/proof-of-work path; may be unsolvable from current egress. |
 | Score-only/invisible | `score` | No interactive solve; adjust egress/fingerprint or classify as blocked. |
 | Unknown visual/behavioral signature | `unknown` | Forge new adapter/solver; capture corpus for learning loop. |
 
-Record which fields prove success and which prove failure. Distinguish:
+Record which fields prove success and which prove failure, and record
+whether the challenge sits on the page (`page_challenge`), on the login form
+(`inline_form_captcha`), or appears after submit (`post_submit_challenge`).
+Distinguish:
 
 - `challenge_failed`: challenge present, solver path ran but not cleared;
 - `challenge_unsupported`: no path exists;
-- `credential_rejected`: challenge cleared, login still rejected;
-- `egress_block`: risk/ASN block without a puzzle;
+- `inline_captcha_misclassified`: a form-inline CAPTCHA was solved as a page
+  challenge before credentials were typed;
+- `ocr_unreadable`: OCR returned no reading, a misread, or a rejection marker
+  and a fresh challenge instance is required;
+- `credential_rejected`: challenge cleared, login still rejected (check
+  `failure_text` markers, including localized banners, before classifying);
+- `egress_block`: risk/ASN block without a puzzle, confirmed by
+  `blocked_page.suspected` or configured `blocked_text`;
 - `infra_error`: missing dependency, timeout, or browser failure.
 
 ## Phase 4 - Forge or adapt a solver
@@ -130,13 +144,20 @@ Record which fields prove success and which prove failure. Distinguish:
    - success signal (token present, widget cleared, verify code, redirect);
    - failure codes and their meanings;
    - host scope and required configuration.
-3. Add a replay test against the captured sample and edge cases (wrong
-   answer, replaced tiles, expired widget, risk block).
-4. Run the replay until deterministic on the captured sample; then run a live
-   canary on an isolated profile with the route's egress profile.
-5. Register the solver in the existing registry with capability metadata,
-   host scope, credential requirements, and version.
-6. If forging is not possible in the current environment, record the exact
+3. Define submit ownership explicitly in the solver result: report
+   `submitted: true` only when the solver clicked the form's submit control,
+   and `submitted: false` when it only filled an answer field so the route
+   clicks submit. Report empty readings and rejection text distinctly so the
+   route can reload for a fresh challenge and honor `retry_text` markers.
+4. Add a replay test against the captured sample and edge cases (wrong
+   answer, replaced tiles, expired widget, empty OCR reading, rejected OCR
+   reading, fill-only vs fill-and-submit, risk block).
+5. Run the replay until deterministic on the captured sample; then run a live
+   canary on an isolated profile with the route's egress profile, verifying
+   both the pre-submit inline form stage and any post-submit challenge stage.
+6. Register the solver in the existing registry with capability metadata,
+   host scope, credential requirements, submit-ownership behavior, and version.
+7. If forging is not possible in the current environment, record the exact
    capability gap and leave the route on refresh/retry; do not fake a solve.
 
 ## Phase 5 - Verify and hand back
@@ -159,8 +180,12 @@ Return control to the route with a `challenge_result` record.
 | Condition | Action |
 | :--- | :--- |
 | Challenge instance expired or replaced tiles | Re-capture and re-classify only the changed region; do not restart the whole flow if state is preserved. |
+| Inline form CAPTCHA flagged as page challenge | Re-capture, check `challenge_stage.stage == "inline_form_captcha"`, type credentials first, solve before submit. |
+| OCR returns no reading | Reload the login page for a fresh challenge and retry within `attempts`; never retry the same unreadable image. |
+| OCR misread or rejection text | Match `retry_text` markers, reload for a fresh image, retry within `attempts`, and verify the answer was submitted. |
+| Solver filled but did not submit | Check the last solver step's `submitted` flag; the route clicks the form submit control when it is false. |
 | Wrong answer / rejection code | Re-capture, adjust solver settings, retry within attempt cap. |
-| Risk block code | Stop hammering; apply cooldown and fresh egress/identity policy; retry later. |
+| Risk block code | Stop hammering; confirm `blocked_page`/`blocked_text`; apply cooldown and fresh egress/identity policy; retry later. |
 | Unsupported family after forge attempt | Mark `capability_gap`; keep existing refresh/retry behavior; report honestly. |
 | Missing dependency/key | Record exact dependency name; use next available path; do not loop blindly. |
 | Login still rejected after challenge cleared | Classify `credential_rejected`; return to route; do not treat as challenge failure. |
@@ -174,7 +199,9 @@ promotion and rollback.
 
 ## Completion criteria
 
-- Challenge family and evidence are recorded.
+- Challenge family, `challenge_stage`, and evidence are recorded.
+- Submit ownership, OCR no-reading/rejection retry behavior, and `retry_text`
+  markers are defined where applicable.
 - A covered solver path was used or a new solver was forged/registered.
 - Success/failure is proven by tool state, not assumption.
 - Fallback behavior is defined for remaining failures.
