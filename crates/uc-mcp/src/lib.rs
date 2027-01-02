@@ -7,9 +7,14 @@
 //!
 //! The crate is a façade: every tool delegates to an existing UC-2 crate and
 //! adds only the MCP surface (typed schemas, session lifetime, telemetry).
-//! The extension forge is the one tool that writes new solver code: it reads
-//! the catalogue and validates its record through `uc-env`'s registry rules
-//! and emits a standalone Manifest V3 extension package.
+//! The extension forge is a trigger and a laboratory for the discovering AI:
+//! `mcp_uc_autonomous_captcha_extension_forge` serves the
+//! `autonomous-captcha-extension-forge` SKILL.md, captures live REA evidence
+//! from the headful Chrome session, records the local OCR judge readings and
+//! the reinforcement-learning corpus (samples, visual-signature map, policy
+//! replay, live trials), validates and packages the Manifest V3 extension the
+//! AI wrote, and admits it to the uc-solver-registry catalogue only when the
+//! live trial gate is proven (~8/10).
 
 pub mod config;
 pub mod display;

@@ -37,6 +37,9 @@ RUN apt-get update \
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates ./crates
 COPY vendor ./vendor
+# The forge embeds the skills/*/SKILL.md files (the trigger serves them), so
+# the skills tree has to be in the build context and is not dockerignored.
+COPY skills ./skills
 
 RUN cargo build --release -p uc-mcp \
     && strip target/release/uc-mcp
@@ -104,6 +107,11 @@ ENV HOME=/home/exec \
     UC_MCP_PROFILE_ROOT=/workspace/.uc-mcp/profiles \
     UC_MCP_TELEMETRY_DB=/workspace/.uc-mcp/telemetry.sqlite \
     RUST_LOG=info
+# The forge workspaces default to the profile root's parent (UC_MCP_FORGE_ROOT
+# overrides them): /workspace/.uc-mcp/uc-mcp-forge under the task's writable
+# /workspace. Catalogue registration writes only where registry_dir or
+# registry_index points, so mount a checkout or copy the record out to open
+# the uc-solver-registry pull request.
 
 USER 10001:10001
 WORKDIR /workspace

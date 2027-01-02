@@ -102,6 +102,33 @@ fn default_max_body_bytes() -> u64 {
     DEFAULT_MAX_BODY_BYTES as u64
 }
 
+impl Default for CapturePageEvidenceArgs {
+    fn default() -> Self {
+        CapturePageEvidenceArgs {
+            session_id: None,
+            timeout_ms: default_timeout_ms(),
+            attempts: default_attempts(),
+            challenge_only: false,
+            include_live_map: true,
+            force_live_refresh: false,
+            include_snapshot: false,
+            include_html: true,
+            include_text: true,
+            max_html_bytes: default_max_html_bytes(),
+            max_text_chars: default_max_text_chars(),
+            max_list_items: default_max_list_items(),
+            allow_dom_fallback: true,
+            include_har: false,
+            include_api: false,
+            include_openapi: false,
+            include_response_bodies: true,
+            max_network_entries: None,
+            max_body_bytes: default_max_body_bytes(),
+            output_dir: None,
+        }
+    }
+}
+
 fn default_max_html_bytes() -> u64 {
     ReaPageSnapshotOptions::default().max_html_bytes
 }

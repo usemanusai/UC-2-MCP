@@ -57,6 +57,7 @@ mocks, simulated outcomes, dummy values, placeholders, or simplified logic.
 | `mcp_uc_export_telemetry` | Tool-call/solver statistics for features, reward, and evaluation. |
 | `mcp_uc_resolve_challenge` | Collect challenge outcomes and test candidate solver policies live. |
 | `mcp_uc_list_solvers` | Resolve solver capabilities/versions/priority and verify candidate availability. |
+| `mcp_uc_autonomous_captcha_extension_forge` | In-forge learning loop for a discovered CAPTCHA family: `action: "sample"` records real observations into `knowledge/samples.jsonl` (outcome, verdict class, timing, arithmetic check, reward, visual-signature cluster, linked OCR reading), `action: "evaluate"` replays policy candidates over the real samples and writes `knowledge/replay.json`, `action: "trial"` records live canary trials and promotes a policy only when its offline gate passed and its trials are proven (~8/10). |
 | `mcp_uc_browser_launch` | Launch isolated replay/canary sessions with candidate configuration. |
 | `mcp_uc_browser_stealth` | Test stealth timing/exclusion policies. |
 | `mcp_uc_configure_proxy` | Test egress/rotation policies and record binding. |
@@ -232,7 +233,11 @@ audit trail. No unbounded randomization and no silent production edits.
    appear, solver versions change, or failure clusters grow.
 3. Feed new challenge evidence to `autonomous-challenge-forge` and
    `autonomous-captcha-extension-forge` when no policy change can solve an
-   unsupported family.
+   unsupported family. In the extension forge the same loop runs in the
+   workspace: `knowledge/samples.jsonl`, `knowledge/visuals.json` (dHash/aHash
+   clusters over every screenshot), `knowledge/policies.json`,
+   `knowledge/replay.json` and `trials.jsonl`, driven by the forge tool's
+   `sample`, `evaluate` and `trial` actions.
 
 ## Failure taxonomy
 

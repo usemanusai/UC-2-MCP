@@ -1,1325 +1,1040 @@
 //! `mcp_uc_autonomous_captcha_extension_forge` — the
 //! `autonomous-captcha-extension-forge` capability as an MCP tool.
 //!
-//! When a CAPTCHA family no catalogue record covers turns up, this tool
-//! develops a complete Manifest V3 Chrome extension solver for it: the
-//! manifest, the solver engine, the content script, the background service
-//! worker, the popup, the icons and the README are generated from the family's
-//! plan, written to disk, zipped with a pinned sha256, and described by a
-//! registry record that is validated against the same rules the
-//! uc-solver-registry CI enforces. The extension covers the token-click
-//! families, image grids, text/numeric images, sliders, point/click-order
-//! puzzles, rotation puzzles and audio challenges, and uses the operator's
-//! BYOK vision provider for any recognition step; the key is never written by
-//! the forge, only entered in the extension popup.
+//! The tool is a trigger and a laboratory, not a template generator. When a
+//! CAPTCHA family no catalogue record covers turns up, the AI that discovered
+//! it calls `trigger`: the tool returns the `autonomous-captcha-extension-forge`
+//! SKILL.md (plus the related `autonomous-reinforcement-learning`,
+//! `autonomous-rea-full-capture` and `autonomous-challenge-forge` skills) and
+//! creates a workspace. The discovering AI designs and writes the Manifest V3
+//! extension itself in `extension/`, guided by the skill and by the real data
+//! this tool records:
+//!
+//! * `capture` — live REA page evidence from the headful Chrome session
+//!   (snapshot, HAR, API inventory, OpenAPI, screenshots) under `evidence/`;
+//! * `ocr` — readings from the existing local OCR tier and its shipped
+//!   11-judge panel (plus the 8-judge confirming panel), stored under
+//!   `ocr/readings.jsonl` with votes, share, agreement and the candidate
+//!   shortlist;
+//! * `sample` — real observations recorded into the reinforcement-learning
+//!   corpus: outcome, verdict class, timing, arithmetic check, reward,
+//!   visual-signature cluster (dHash/aHash of every screenshot) and the linked
+//!   OCR reading, under `knowledge/samples.jsonl` and `knowledge/visuals.json`;
+//! * `evaluate` — policy candidates over the OCR gate, math check, timing,
+//!   interaction and verdict vocabulary, replayed over the real samples with an
+//!   offline gate, written to `knowledge/policies.json` and
+//!   `knowledge/replay.json`;
+//! * `trial` — live canary trials for the current version and policy; a policy
+//!   is promoted only when its offline gate passed and its live trials are
+//!   proven (at least 10 trials at 80% or better, i.e. ~8/10);
+//! * `validate` and `package` — static Manifest V3 validation of the AI's
+//!   extension (real PNG icons, referenced files, no remote code or embedded
+//!   credentials, catalogue-valid session metadata) and a deterministic zip
+//!   with a pinned SHA-256;
+//! * `register` and `rollback` — admission into the existing Google Chrome
+//!   Extensions catalogue (`usemanusai/uc-solver-registry`) only after
+//!   validation passes, a policy is promoted and the live trial gate is
+//!   proven; the record is written to `registry/extensions/<slug>.json`, the
+//!   index is rebuilt and the README records table refreshed exactly like
+//!   `npm run build`.
+//!
+//! The workspace layout is documented on [`workspace`].
 
-mod templates;
+mod evidence;
+mod knowledge;
+mod ocr;
+mod package;
+mod policy;
+mod registry;
+mod rl;
+mod skill;
+mod trials;
+mod validate;
+mod visual;
+mod workspace;
 
 use std::collections::BTreeSet;
-use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
-use uc_captcha::puzzle::{self, ALL_KINDS};
-use uc_env::registry::{
-    validate_index, RegistryExtension, RegistryIndex, RegistryKind, RegistrySource,
-    REGISTRY_SCHEMA_VERSION,
-};
-use uc_env::solvers::{sha256_hex, solvers, SolverCapability, SolverSecretField};
+use uc_env::solvers::SolverCapability;
 
 use crate::error::{ToolResult, UcMcpError};
 use crate::state::ServerState;
 
+use knowledge::{knowledge_summary, record_sample, ForgeSampleInput};
+use policy::{create_or_update_policy, evaluate_policies, ForgePolicyInput, PolicyStore};
+use registry::{register_extension, rollback_extension, RegisterInput};
+use skill::{skills_dir_from_env, trigger_json};
+use trials::{
+    load_trials, record_trial, trial_gate, ForgeTrialInput, MIN_SUCCESS_RATE, MIN_TRIALS,
+};
+use validate::{validate_extension, ValidationReport};
+use workspace::{
+    capability_vocabulary, now_rfc3339, resolve_family, secret_field_vocabulary, title_from_slug,
+    validate_capabilities, validate_host_patterns, validate_secret_fields, validate_slug,
+    validate_version, workspace_json, FamilySpec, ForgeSession, ForgeWorkspace,
+};
+
+pub use package::package_extension;
+pub use registry::RegistryTarget;
+
 /// Name of the tool as registered on the MCP server.
 pub const TOOL_NAME: &str = "mcp_uc_autonomous_captcha_extension_forge";
 
-/// Provider presets: stable API base URLs and wire protocol. Model ids are
-/// never baked in — the operator names the model their provider serves today.
-const PROVIDERS: &[(&str, &str, &str)] = &[
-    ("openai", "https://api.openai.com/v1", "openai"),
-    ("openrouter", "https://openrouter.ai/api/v1", "openai"),
-    ("groq", "https://api.groq.com/openai/v1", "openai"),
-    ("together", "https://api.together.xyz/v1", "openai"),
-    ("deepseek", "https://api.deepseek.com/v1", "openai"),
-    ("xai", "https://api.x.ai/v1", "openai"),
-    ("mistral", "https://api.mistral.ai/v1", "openai"),
-    ("anthropic", "https://api.anthropic.com/v1", "anthropic"),
-    (
-        "gemini",
-        "https://generativelanguage.googleapis.com/v1beta",
-        "gemini",
-    ),
+/// The ordered workflow the skill teaches and the tool dispatches.
+pub const FORGE_WORKFLOW: [&str; 11] = [
+    "trigger", "capture", "ocr", "sample", "evaluate", "trial", "validate", "package", "register",
+    "rollback", "status",
 ];
 
-/// Asset origins the challenge frames load from when the extension is scoped
-/// to named hosts.
-const CHALLENGE_ASSET_ORIGINS: &[&str] = &[
-    "https://www.gstatic.com/*",
-    "https://www.google.com/*",
-    "https://*.hcaptcha.com/*",
-    "https://challenges.cloudflare.com/*",
-];
+/// One tool action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ForgeAction {
+    /// Serve the SKILL.md trigger, create or load the workspace, and report
+    /// catalogue coverage for the family.
+    #[default]
+    Trigger,
+    /// Report the session, the RL knowledge summary and every registration
+    /// gate.
+    Status,
+    /// Capture live REA page evidence (snapshot, HAR, API, OpenAPI and a
+    /// headful screenshot) from the current Chrome session.
+    Capture,
+    /// Run the local OCR tier with its judge panel on screenshots and record
+    /// every reading.
+    Ocr,
+    /// Record one real observation into the RL corpus (outcome, verdict,
+    /// timing, arithmetic check, reward, visual cluster, OCR link).
+    Sample,
+    /// Create or update a policy candidate and replay every policy over the
+    /// real samples.
+    Evaluate,
+    /// Record one live canary trial for the current version; proven trials
+    /// promote the policy.
+    Trial,
+    /// Validate the extension the discovering AI wrote.
+    Validate,
+    /// Package the validated extension into a deterministic zip with a pinned
+    /// SHA-256.
+    Package,
+    /// Register the proven extension into the Google Chrome Extensions
+    /// catalogue (`registry_dir` or `registry_index`).
+    Register,
+    /// Remove a registered record from the catalogue.
+    Rollback,
+}
+
+impl ForgeAction {
+    /// Wire name of the action.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ForgeAction::Trigger => "trigger",
+            ForgeAction::Status => "status",
+            ForgeAction::Capture => "capture",
+            ForgeAction::Ocr => "ocr",
+            ForgeAction::Sample => "sample",
+            ForgeAction::Evaluate => "evaluate",
+            ForgeAction::Trial => "trial",
+            ForgeAction::Validate => "validate",
+            ForgeAction::Package => "package",
+            ForgeAction::Register => "register",
+            ForgeAction::Rollback => "rollback",
+        }
+    }
+}
 
 fn default_true() -> bool {
     true
 }
 
-/// Per-role CSS selector overrides for the forged extension.
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-pub struct SelectorOverrides {
-    /// Selectors for the token/response field the widget writes to.
-    #[serde(default)]
-    pub token_field: Option<Vec<String>>,
-    /// Selectors for the widget container.
-    #[serde(default)]
-    pub widget: Option<Vec<String>>,
-    /// Selectors for the checkbox/anchor that opens a challenge.
-    #[serde(default)]
-    pub checkbox: Option<Vec<String>>,
-    /// Selectors for the image-grid tiles, in row-major DOM order.
-    #[serde(default)]
-    pub tile: Option<Vec<String>>,
-    /// Selectors for the instruction/prompt element.
-    #[serde(default)]
-    pub prompt: Option<Vec<String>>,
-    /// Selectors for the challenge image.
-    #[serde(default)]
-    pub image: Option<Vec<String>>,
-    /// Selectors for the text answer input.
-    #[serde(default)]
-    pub input: Option<Vec<String>>,
-    /// Selectors for the submit control.
-    #[serde(default)]
-    pub submit: Option<Vec<String>>,
-    /// Selectors for the verify button of a multi-round widget.
-    #[serde(default)]
-    pub verify: Option<Vec<String>>,
-    /// Selectors for the refresh control.
-    #[serde(default)]
-    pub refresh: Option<Vec<String>>,
-    /// Selectors for the slider handle.
-    #[serde(default)]
-    pub slider_handle: Option<Vec<String>>,
-    /// Selectors for the slider track or puzzle image.
-    #[serde(default)]
-    pub slider_track: Option<Vec<String>>,
-    /// Selectors for the rotation handle.
-    #[serde(default)]
-    pub rotate_handle: Option<Vec<String>>,
-    /// Selectors for the audio element of an audio challenge.
-    #[serde(default)]
-    pub audio: Option<Vec<String>>,
-}
-
-impl SelectorOverrides {
-    fn entries(&self) -> Vec<(&'static str, Option<&Vec<String>>)> {
-        vec![
-            ("token_field", self.token_field.as_ref()),
-            ("widget", self.widget.as_ref()),
-            ("checkbox", self.checkbox.as_ref()),
-            ("tile", self.tile.as_ref()),
-            ("prompt", self.prompt.as_ref()),
-            ("image", self.image.as_ref()),
-            ("input", self.input.as_ref()),
-            ("submit", self.submit.as_ref()),
-            ("verify", self.verify.as_ref()),
-            ("refresh", self.refresh.as_ref()),
-            ("slider_handle", self.slider_handle.as_ref()),
-            ("slider_track", self.slider_track.as_ref()),
-            ("rotate_handle", self.rotate_handle.as_ref()),
-            ("audio", self.audio.as_ref()),
-        ]
-    }
-}
-
 /// Arguments for `mcp_uc_autonomous_captcha_extension_forge`.
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct ForgeCaptchaExtensionArgs {
-    /// CAPTCHA family the extension must cover: a canonical uc-captcha puzzle
-    /// kind or alias (recaptcha_v2, recaptcha_v3, hcaptcha, turnstile,
-    /// image_grid, image_point, slider, rotate, image_text, numeric, math) or
-    /// `auto` for the general extension that covers every routed family.
-    pub captcha_kind: String,
-    /// Kebab-case extension slug: directory name, record slug, zip name.
-    pub slug: String,
+    /// Action to run: `trigger` (default; serves the SKILL.md and opens the
+    /// workspace), `status`, `capture`, `ocr`, `sample`, `evaluate`, `trial`,
+    /// `validate`, `package`, `register` or `rollback`.
+    #[serde(default)]
+    pub action: ForgeAction,
+    /// Kebab-case extension slug: the workspace directory name, the record
+    /// slug and the archive name. Required for `trigger` unless
+    /// `workspace_dir` names an existing session.
+    #[serde(default)]
+    pub slug: Option<String>,
+    /// CAPTCHA family: a uc-captcha kind or alias (`image_grid`, `image_text`,
+    /// `numeric`, `math`, `slider`, `rotate`, `image_point`, `click_order`,
+    /// `audio`, `recaptcha_v2`, `recaptcha_v3`, `hcaptcha`, `turnstile`,
+    /// `geetest`, `funcaptcha`), `auto`, or the name of a new family. Required
+    /// to start a new session; a re-trigger may omit it to keep the family.
+    #[serde(default)]
+    pub captcha_kind: Option<String>,
     /// Display name; defaults to the slug in title case.
     #[serde(default)]
     pub name: Option<String>,
-    /// Extension version (1-4 dot-separated integers, default `1.0.0`).
+    /// Extension version (default `1.0.0`); must match `manifest.json`.
     #[serde(default)]
     pub version: Option<String>,
-    /// One-line manifest description; defaults from the family.
+    /// One-line description stored on the session.
     #[serde(default)]
     pub description: Option<String>,
-    /// Host suffixes the extension runs on (`example.com`, bare suffixes only);
-    /// empty means every host.
+    /// Bare host suffixes the extension is scoped to (`example.com`,
+    /// `*.example.com`); empty means every host.
     #[serde(default)]
     pub host_patterns: Vec<String>,
-    /// Rotation priority; defaults to the next free even slot after the
-    /// built-in and installed catalogue records.
+    /// Catalogue capabilities the extension claims (`image_grid`,
+    /// `image_text`, `numeric_text`, `slider`, `recaptcha`, `hcaptcha`,
+    /// `turnstile`, `detection`, `site_autofill`). Defaults to the capability
+    /// the known family requires plus `detection`.
     #[serde(default)]
-    pub priority: Option<u16>,
-    /// Directory for the unpacked extension; defaults to
-    /// `<profile_root>/forged-extensions/<slug>`.
-    #[serde(default)]
-    pub output_dir: Option<String>,
-    /// Zip the extension under `dist/<slug>-<version>.zip` and pin its sha256
-    /// in the result and the record notes (default true).
-    #[serde(default = "default_true")]
-    pub package: bool,
-    /// Registry record secret fields (`byok_provider`, `byok_api_key`, ...);
-    /// defaults to the BYOK fields for recognition families and none for
-    /// click-only families.
+    pub capabilities: Vec<String>,
+    /// Operator secret fields the extension reads at run time
+    /// (`byok_provider`, `byok_api_key`, `byok_model`, `byok_base_url`,
+    /// `gemini_api_key`, `cloud_vision_api_key`, `custom_model`).
     #[serde(default)]
     pub secret_fields: Vec<String>,
-    /// Solve automatically when a challenge appears (default true).
+    /// Rotation priority 0-1000; defaults at registration to the next free
+    /// even slot after the catalogue.
+    #[serde(default)]
+    pub priority: Option<u16>,
+    /// Explicit workspace directory; defaults to `<forge_root>/<slug>`.
+    #[serde(default)]
+    pub workspace_dir: Option<String>,
+    /// Browser session id (`mcp_uc_browser_launch`) for `capture` and the
+    /// trigger auto-capture; defaults to the most recent live session.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// URL to navigate the session to before capturing.
+    #[serde(default)]
+    pub target_url: Option<String>,
+    /// Capture the full scrollable page instead of the viewport.
+    #[serde(default)]
+    pub full_page: bool,
+    /// Screenshots to read with the local OCR tier (absolute or workspace
+    /// relative); empty reads every captured screenshot.
+    #[serde(default)]
+    pub images: Vec<String>,
+    /// Previous answers passed to the OCR judges for context.
+    #[serde(default)]
+    pub previous_answers: Vec<String>,
+    /// Directory holding skill folders; defaults to the compiled-in skills
+    /// (or `UC_FORGE_SKILLS_DIR` when set).
+    #[serde(default)]
+    pub skills_dir: Option<String>,
+    /// Include the full text of the related skills in the trigger response
+    /// (default false: their names, descriptions and digests are returned).
+    #[serde(default)]
+    pub include_related_skills: bool,
+    /// Auto-capture live evidence during `trigger` when a browser session is
+    /// given or already live (default true).
     #[serde(default = "default_true")]
-    pub auto_solve: bool,
-    /// Maximum solve rounds/attempts (default 10).
+    pub capture_on_trigger: bool,
+    /// Real observation for `sample`.
     #[serde(default)]
-    pub max_rounds: Option<u32>,
-    /// Default vision provider preset baked into the popup settings.
+    pub sample: Option<ForgeSampleInput>,
+    /// Policy candidate for `evaluate`.
     #[serde(default)]
-    pub vision_provider: Option<String>,
-    /// Default vision model id; empty means the operator sets it in the popup.
+    pub policy: Option<ForgePolicyInput>,
+    /// Live canary trial for `trial`.
     #[serde(default)]
-    pub vision_model: Option<String>,
-    /// Default vision base URL; empty uses the provider preset.
-    #[serde(default)]
-    pub vision_base_url: Option<String>,
-    /// CSS selector overrides by role, for a widget whose DOM differs from the
-    /// family defaults.
-    #[serde(default)]
-    pub selectors: Option<SelectorOverrides>,
-    /// Path of a uc-solver-registry `index.json` to merge the forged record
-    /// into (validated before and after the merge).
+    pub trial: Option<ForgeTrialInput>,
+    /// Path of a local uc-solver-registry `index.json` to merge into.
     #[serde(default)]
     pub registry_index: Option<String>,
+    /// Path of a `uc-solver-registry` checkout: writes
+    /// `registry/extensions/<slug>.json`, rebuilds `registry/index.json` and
+    /// refreshes the README records table.
+    #[serde(default)]
+    pub registry_dir: Option<String>,
+    /// Hosted https:// URL of the packaged zip; makes the record an `artifact`
+    /// source pinned to the package SHA-256 instead of a `local` source.
+    #[serde(default)]
+    pub artifact_url: Option<String>,
+    /// Operator-facing notes for the record (1-600 characters).
+    #[serde(default)]
+    pub notes: Option<String>,
+    /// Why the action is taken (recorded in the registration history).
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
-/// What the forge decided the extension must cover.
-struct FamilyPlan {
-    kind: &'static str,
-    capabilities: Vec<String>,
-    needs_vision: bool,
-    summary: String,
-    selectors: Map<String, Value>,
-}
-
-fn normalize_kind(raw: &str) -> String {
-    raw.trim().to_ascii_lowercase().replace(['-', ' '], "_")
-}
-
-fn parse_family(raw: &str) -> ToolResult<&'static str> {
-    let normalized = normalize_kind(raw);
-    if normalized.is_empty() {
-        return Err(UcMcpError::InvalidArgument(
-            "captcha_kind is required (e.g. image_grid, recaptcha_v2, slider or auto)".into(),
-        ));
-    }
-    let kind = puzzle::puzzle_kind(&normalized);
-    if kind == puzzle::kind::AUTO {
-        const AUTO_ALIASES: &[&str] = &["auto", "any", "anything", "unknown", "generic", "captcha"];
-        if AUTO_ALIASES.contains(&normalized.as_str()) {
-            return Ok(puzzle::kind::AUTO);
-        }
-        return Err(UcMcpError::InvalidArgument(format!(
-            "unknown captcha_kind '{raw}'; supported kinds: image_text, math, numeric, image_grid, image_point, slider, rotate, recaptcha_v2, recaptcha_v3, hcaptcha, turnstile, auto"
-        )));
-    }
-    if !ALL_KINDS.contains(&kind) {
-        return Err(UcMcpError::InvalidArgument(format!(
-            "unknown captcha_kind '{raw}'; the router does not know it"
-        )));
-    }
-    match puzzle::required_capability(kind) {
-        Some(_) => Ok(kind),
-        None => Err(UcMcpError::Unsupported(format!(
-            "uc-captcha's extension route does not plan a solver extension for '{kind}' (route plan: {}); supported kinds: image_text, math, numeric, image_grid, image_point, slider, rotate, recaptcha_v2, recaptcha_v3, hcaptcha, turnstile, auto",
-            puzzle::route_plan(kind)
-                .iter()
-                .map(|route| route.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ))),
-    }
-}
-
-fn capability_token(capability: &str) -> ToolResult<String> {
-    match SolverCapability::parse(capability) {
-        Some(parsed) => Ok(serde_json::to_value(parsed)
-            .ok()
-            .and_then(|value| value.as_str().map(str::to_string))
-            .unwrap_or_else(|| capability.to_string())),
-        None => Err(UcMcpError::InvalidArgument(format!(
-            "unknown capability '{capability}'"
-        ))),
-    }
-}
-
-/// Default CSS selectors by role. The engine consults every list in order and
-/// takes the first visible match, so a family-specific selector is placed
-/// before the generic fallbacks.
-fn default_selectors(kind: &str) -> Map<String, Value> {
-    let mut selectors = Map::new();
-    let token_field: Vec<&str> = match kind {
-        puzzle::kind::RECAPTCHA_V2 | puzzle::kind::RECAPTCHA_V3 => vec![
-            "textarea[name=\"g-recaptcha-response\"]",
-            "#g-recaptcha-response",
-            "textarea[name=\"h-captcha-response\"]",
-            "input[name=\"cf-turnstile-response\"]",
-        ],
-        puzzle::kind::HCAPTCHA => vec![
-            "textarea[name=\"h-captcha-response\"]",
-            "#h-captcha-response",
-            "textarea[name=\"g-recaptcha-response\"]",
-            "input[name=\"cf-turnstile-response\"]",
-        ],
-        puzzle::kind::TURNSTILE => vec![
-            "input[name=\"cf-turnstile-response\"]",
-            "textarea[name=\"cf-turnstile-response\"]",
-            "textarea[name=\"g-recaptcha-response\"]",
-            "textarea[name=\"h-captcha-response\"]",
-        ],
-        _ => vec![
-            "textarea[name=\"g-recaptcha-response\"]",
-            "#g-recaptcha-response",
-            "textarea[name=\"h-captcha-response\"]",
-            "#h-captcha-response",
-            "input[name=\"cf-turnstile-response\"]",
-            "textarea[name=\"cf-turnstile-response\"]",
-            "textarea[name*=\"captcha-response\"]",
-            "input[name*=\"captcha-response\"]",
-        ],
-    };
-    selectors.insert("token_field".into(), json!(token_field));
-
-    let checkbox: Vec<&str> = match kind {
-        puzzle::kind::RECAPTCHA_V2 | puzzle::kind::RECAPTCHA_V3 => vec![
-            "#recaptcha-anchor",
-            ".recaptcha-checkbox",
-            "div[role=\"checkbox\"]",
-        ],
-        puzzle::kind::HCAPTCHA => vec!["#checkbox", "div[role=\"checkbox\"]", ".checkbox"],
-        puzzle::kind::TURNSTILE => vec![
-            "input[type=\"checkbox\"]",
-            ".ctp-checkbox-label",
-            "#challenge-stage",
-        ],
-        _ => vec![
-            "#recaptcha-anchor",
-            ".recaptcha-checkbox",
-            "#checkbox",
-            "div[role=\"checkbox\"]",
-            "input[type=\"checkbox\"]",
-        ],
-    };
-    selectors.insert("checkbox".into(), json!(checkbox));
-
-    let tile: Vec<&str> = match kind {
-        puzzle::kind::RECAPTCHA_V2 | puzzle::kind::RECAPTCHA_V3 => vec![
-            "td.rc-imageselect-tile",
-            "div.rc-imageselect-tile",
-            "table.rc-imageselect-table td",
-        ],
-        puzzle::kind::HCAPTCHA => vec![
-            ".task-image",
-            "div[role=\"checkbox\"].task",
-            ".challenge-image",
-        ],
-        _ => vec![
-            "td.rc-imageselect-tile",
-            "div.rc-imageselect-tile",
-            "table.rc-imageselect-table td",
-            ".task-image",
-            "div[role=\"checkbox\"].task",
-        ],
-    };
-    selectors.insert("tile".into(), json!(tile));
-
-    let prompt: Vec<&str> = match kind {
-        puzzle::kind::RECAPTCHA_V2 | puzzle::kind::RECAPTCHA_V3 => vec![
-            ".rc-imageselect-desc-wrapper strong",
-            ".rc-imageselect-desc-wrapper",
-            ".rc-imageselect-desc",
-            "h2.prompt-text",
-        ],
-        puzzle::kind::HCAPTCHA => vec!["h2.prompt-text", ".prompt-text", ".challenge-prompt"],
-        _ => vec![
-            ".rc-imageselect-desc-wrapper strong",
-            ".rc-imageselect-desc",
-            "h2.prompt-text",
-            ".prompt-text",
-            ".challenge-prompt",
-        ],
-    };
-    selectors.insert("prompt".into(), json!(prompt));
-
-    selectors.insert(
-        "image".into(),
-        json!([
-            "img#captcha-img",
-            "img.captcha-image",
-            ".captcha img",
-            "img[id*=\"captcha\" i]",
-            "img[src*=\"captcha\" i]",
-            "img[alt*=\"captcha\" i]",
-            "canvas.captcha"
-        ]),
-    );
-    selectors.insert(
-        "input".into(),
-        json!([
-            "input[name=\"captcha\"]",
-            "#captcha",
-            "input[name=\"answer\"]",
-            "input[name=\"captcha_code\"]",
-            "input[id*=\"captcha\" i]",
-            "input[placeholder*=\"captcha\" i]",
-            "input[aria-label*=\"captcha\" i]"
-        ]),
-    );
-    selectors.insert(
-        "submit".into(),
-        json!([
-            "#recaptcha-verify-button",
-            ".button-submit",
-            "button[type=\"submit\"]",
-            "input[type=\"submit\"]",
-            "button[id*=\"verify\" i]",
-            "button[class*=\"verify\" i]"
-        ]),
-    );
-    selectors.insert(
-        "verify".into(),
-        json!([
-            "#recaptcha-verify-button",
-            ".button-submit",
-            "button[id*=\"verify\" i]",
-            "button[class*=\"verify\" i]",
-            "button[type=\"submit\"]"
-        ]),
-    );
-    selectors.insert(
-        "refresh".into(),
-        json!([
-            "#recaptcha-reload-button",
-            ".reload-button",
-            "[class*=\"refresh\" i]"
-        ]),
-    );
-    selectors.insert(
-        "slider_handle".into(),
-        json!([
-            ".slider-handle",
-            ".geetest_slider_button",
-            ".nc_iconfont.btn_slide",
-            "[class*=\"slider\"] [class*=\"handle\" i]",
-            "[class*=\"slide\"] [class*=\"button\" i]"
-        ]),
-    );
-    selectors.insert(
-        "slider_track".into(),
-        json!([
-            ".slider-track",
-            ".geetest_slider",
-            "[class*=\"slider-track\" i]",
-            "[class*=\"slide\"] [class*=\"track\" i]",
-            "[class*=\"puzzle\"]"
-        ]),
-    );
-    selectors.insert(
-        "rotate_handle".into(),
-        json!([
-            ".rotate-handle",
-            "[class*=\"rotate\"] [class*=\"handle\" i]",
-            ".nc_iconfont.btn_slide"
-        ]),
-    );
-    selectors.insert("audio".into(), json!(["audio", ".audio-captcha audio"]));
-    selectors.insert(
-        "widget".into(),
-        json!([
-            "iframe[src*=\"recaptcha\"]",
-            "iframe[src*=\"hcaptcha\"]",
-            "iframe[src*=\"challenges.cloudflare.com\"]",
-            "[data-sitekey]",
-            ".g-recaptcha",
-            ".h-captcha",
-            ".cf-turnstile",
-            "[class*=\"captcha\"]",
-            "[id*=\"captcha\" i]"
-        ]),
-    );
-    selectors
-}
-
-fn plan_for(kind: &'static str) -> ToolResult<FamilyPlan> {
-    let selectors = default_selectors(kind);
-    let capability = puzzle::required_capability(kind).map(str::to_string);
-    let mut capabilities = Vec::new();
-    let (needs_vision, summary) = match kind {
-        puzzle::kind::AUTO => {
-            for token in [
-                "image_text",
-                "numeric_text",
-                "image_grid",
-                "slider",
-                "recaptcha",
-                "hcaptcha",
-                "turnstile",
-            ] {
-                capabilities.push(capability_token(token)?);
-            }
-            (
-                true,
-                "a general-purpose solver covering text and numeric images, image grids, point/click-order puzzles, sliders, rotation puzzles and the reCAPTCHA/hCaptcha/Turnstile token widgets".to_string(),
-            )
-        }
-        _ => {
-            let token = capability.unwrap_or_default();
-            capabilities.push(capability_token(&token)?);
-            (
-                kind != puzzle::kind::TURNSTILE,
-                format!("a dedicated solver for `{kind}` ({token})"),
-            )
-        }
-    };
-    capabilities.push(capability_token("detection")?);
-    Ok(FamilyPlan {
-        kind,
-        capabilities,
-        needs_vision,
-        summary,
-        selectors,
-    })
-}
-
-fn validate_slug(slug: &str) -> ToolResult<()> {
-    let valid = !slug.is_empty()
-        && slug.len() <= 64
-        && slug
-            .chars()
-            .next()
-            .is_some_and(|ch| ch.is_ascii_lowercase())
-        && slug
-            .chars()
-            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
-        && !slug.ends_with('-')
-        && !slug.contains("--");
-    if valid {
-        Ok(())
-    } else {
-        Err(UcMcpError::InvalidArgument(format!(
-            "slug '{slug}' must be kebab-case: lowercase letters, digits and single hyphens, starting with a letter, at most 64 characters"
-        )))
-    }
-}
-
-fn validate_version(version: &str) -> ToolResult<()> {
-    let parts: Vec<&str> = version.split('.').collect();
-    let valid = (1..=4).contains(&parts.len())
-        && parts.iter().all(|part| {
-            !part.is_empty()
-                && part.len() <= 5
-                && part.chars().all(|ch| ch.is_ascii_digit())
-                && part.parse::<u32>().is_ok_and(|value| value <= 65535)
-        })
-        && parts[0].parse::<u32>().is_ok_and(|major| major > 0);
-    if valid {
-        Ok(())
-    } else {
-        Err(UcMcpError::InvalidArgument(format!(
-            "version '{version}' must be 1-4 dot-separated integers (0-65535) with a non-zero first part, as Chrome manifests require"
-        )))
-    }
-}
-
-fn validate_host_patterns(patterns: &[String]) -> ToolResult<()> {
-    for pattern in patterns {
-        let trimmed = pattern.trim();
-        let valid = !trimmed.is_empty()
-            && trimmed.len() <= 253
-            && !trimmed.contains(':')
-            && !trimmed.contains('/')
-            && !trimmed.contains(' ')
-            && !trimmed.starts_with('.')
-            && !trimmed.ends_with('.')
-            && trimmed
-                .chars()
-                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '.' || ch == '-');
-        if !valid {
-            return Err(UcMcpError::InvalidArgument(format!(
-                "host pattern '{pattern}' must be a bare host suffix such as example.com (no scheme, port, path or wildcard)"
-            )));
+impl Default for ForgeCaptchaExtensionArgs {
+    fn default() -> Self {
+        ForgeCaptchaExtensionArgs {
+            action: ForgeAction::Trigger,
+            slug: None,
+            captcha_kind: None,
+            name: None,
+            version: None,
+            description: None,
+            host_patterns: Vec::new(),
+            capabilities: Vec::new(),
+            secret_fields: Vec::new(),
+            priority: None,
+            workspace_dir: None,
+            session_id: None,
+            target_url: None,
+            full_page: false,
+            images: Vec::new(),
+            previous_answers: Vec::new(),
+            skills_dir: None,
+            include_related_skills: false,
+            capture_on_trigger: true,
+            sample: None,
+            policy: None,
+            trial: None,
+            registry_index: None,
+            registry_dir: None,
+            artifact_url: None,
+            notes: None,
+            reason: None,
         }
     }
-    Ok(())
 }
 
-fn title_from_slug(slug: &str) -> String {
-    slug.split('-')
-        .filter(|part| !part.is_empty())
-        .map(|part| {
-            let mut chars = part.chars();
-            match chars.next() {
-                Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
-                None => String::new(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+fn non_empty(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
 }
 
-fn provider_preset(provider: &str) -> Option<(&'static str, &'static str)> {
-    PROVIDERS
-        .iter()
-        .find(|(key, _, _)| *key == provider)
-        .map(|(_, base_url, protocol)| (*base_url, *protocol))
-}
-
-fn provider_origin(base_url: &str) -> Option<String> {
-    let without_scheme = base_url.split_once("://")?.1;
-    let host = without_scheme.split('/').next()?;
-    if host.is_empty() {
-        return None;
+/// Resolve the workspace for actions that need an existing session.
+fn resolve_workspace(
+    state: &ServerState,
+    slug: Option<&str>,
+    workspace_dir: Option<&str>,
+) -> ToolResult<ForgeWorkspace> {
+    if let Some(dir) = non_empty(workspace_dir) {
+        return Ok(ForgeWorkspace::open(PathBuf::from(dir)));
     }
-    Some(format!("https://{host}/*"))
-}
-
-fn match_patterns(host_patterns: &[String]) -> Vec<String> {
-    if host_patterns.is_empty() {
-        return vec!["http://*/*".into(), "https://*/*".into()];
+    if let Some(slug) = non_empty(slug) {
+        validate_slug(slug)?;
+        return Ok(ForgeWorkspace::open(state.config.forge_root.join(slug)));
     }
-    let mut patterns = Vec::new();
-    for host in host_patterns {
-        patterns.push(format!("*://{host}/*"));
-        patterns.push(format!("*://*.{host}/*"));
-    }
-    patterns
-}
-
-fn host_permissions(host_patterns: &[String], base_url: &str) -> Vec<String> {
-    if host_patterns.is_empty() {
-        return vec!["<all_urls>".into()];
-    }
-    let mut origins: BTreeSet<String> = match_patterns(host_patterns).into_iter().collect();
-    if let Some(origin) = provider_origin(base_url) {
-        origins.insert(origin);
-    }
-    for origin in CHALLENGE_ASSET_ORIGINS {
-        origins.insert((*origin).to_string());
-    }
-    origins.into_iter().collect()
-}
-
-fn next_priority(existing: &BTreeSet<u16>) -> u16 {
-    let max = existing.iter().max().copied().unwrap_or(0);
-    let mut candidate = ((max + 4) / 2) * 2;
-    if candidate == 0 {
-        candidate = 2;
-    }
-    while existing.contains(&candidate) {
-        candidate += 2;
-    }
-    candidate
-}
-
-/// Apply selector overrides onto the family defaults, rejecting blank entries.
-fn merge_selectors(
-    mut base: Map<String, Value>,
-    overrides: Option<&SelectorOverrides>,
-) -> ToolResult<Map<String, Value>> {
-    let Some(overrides) = overrides else {
-        return Ok(base);
-    };
-    for (role, list) in overrides.entries() {
-        let Some(list) = list else { continue };
-        let cleaned: Vec<String> = list
-            .iter()
-            .map(|selector| selector.trim().to_string())
-            .filter(|selector| !selector.is_empty())
-            .collect();
-        if cleaned.is_empty() {
-            return Err(UcMcpError::InvalidArgument(format!(
-                "selector override for '{role}' is empty"
-            )));
-        }
-        base.insert(role.to_string(), json!(cleaned));
-    }
-    Ok(base)
-}
-
-fn manifest_document(
-    name: &str,
-    version: &str,
-    description: &str,
-    host_patterns: &[String],
-    base_url: &str,
-) -> Value {
-    let matches = match_patterns(host_patterns);
-    let description: String = description.chars().take(132).collect();
-    json!({
-        "manifest_version": 3,
-        "name": name,
-        "version": version,
-        "description": description,
-        "permissions": ["storage"],
-        "host_permissions": host_permissions(host_patterns, base_url),
-        "background": { "service_worker": "src/background.js" },
-        "action": {
-            "default_popup": "src/popup.html",
-            "default_title": name
-        },
-        "icons": {
-            "16": "icons/icon16.png",
-            "48": "icons/icon48.png",
-            "128": "icons/icon128.png"
-        },
-        "content_scripts": [{
-            "matches": matches,
-            "js": ["src/solver.js", "src/content.js"],
-            "run_at": "document_idle",
-            "all_frames": true
-        }]
-    })
-}
-
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc: u32 = 0xFFFF_FFFF;
-    for byte in bytes {
-        crc ^= u32::from(*byte);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-        }
-    }
-    !crc
-}
-
-fn adler32(bytes: &[u8]) -> u32 {
-    let mut a: u32 = 1;
-    let mut b: u32 = 0;
-    for byte in bytes {
-        a = (a + u32::from(*byte)) % 65521;
-        b = (b + a) % 65521;
-    }
-    (b << 16) | a
-}
-
-fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(12 + data.len());
-    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    let mut crc_input = Vec::with_capacity(4 + data.len());
-    crc_input.extend_from_slice(kind);
-    crc_input.extend_from_slice(data);
-    out.extend_from_slice(&crc_input[..4]);
-    out.extend_from_slice(data);
-    out.extend_from_slice(&crc32(&crc_input).to_be_bytes());
-    out
-}
-
-/// A real RGBA PNG icon: dark rounded tile with an emerald frame and a 2x2
-/// puzzle grid in the middle, so the extension has valid icons at every size.
-fn icon_png(size: u32) -> Vec<u8> {
-    let emerald = [16u8, 185, 129, 255];
-    let slate = [51u8, 65, 85, 255];
-    let dark = [15u8, 23, 42, 255];
-    let light = [52u8, 211, 153, 255];
-    let mut raw = Vec::with_capacity(((size * size * 4) + size) as usize);
-    let border = (size as f32 / 12.0).max(1.0);
-    let radius = size as f32 * 0.18;
-    let cell = size as f32 * 0.18;
-    let gap = size as f32 * 0.05;
-    let origin = size as f32 * 0.5 - cell - gap / 2.0;
-    for y in 0..size {
-        raw.push(0);
-        for x in 0..size {
-            let fx = x as f32 + 0.5;
-            let fy = y as f32 + 0.5;
-            let inside_radius = |px: f32, py: f32, left: f32, top: f32, right: f32, bottom: f32| {
-                if px < left || px > right || py < top || py > bottom {
-                    return false;
+    let root = &state.config.forge_root;
+    let mut sessions: Vec<String> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() && path.join(workspace::SESSION_FILE).is_file() {
+                if let Some(name) = path.file_name().and_then(|value| value.to_str()) {
+                    sessions.push(name.to_string());
                 }
-                let dx = (left + radius - px).max(px - (right - radius)).max(0.0);
-                let dy = (top + radius - py).max(py - (bottom - radius)).max(0.0);
-                dx * dx + dy * dy <= radius * radius
-            };
-            let inside_outer = inside_radius(fx, fy, 0.0, 0.0, size as f32, size as f32);
-            if !inside_outer {
-                raw.extend_from_slice(&[0, 0, 0, 0]);
+            }
+        }
+    }
+    sessions.sort();
+    match sessions.len() {
+        0 => Err(UcMcpError::InvalidArgument(format!(
+            "no forge session exists under {}; call action \"trigger\" with captcha_kind and slug first",
+            root.display()
+        ))),
+        1 => Ok(ForgeWorkspace::open(root.join(&sessions[0]))),
+        _ => Err(UcMcpError::InvalidArgument(format!(
+            "multiple forge sessions exist under {} ({}); pass slug or workspace_dir to pick one",
+            root.display(),
+            sessions.join(", ")
+        ))),
+    }
+}
+
+fn family_json(spec: &FamilySpec) -> Value {
+    json!({
+        "source": spec.source,
+        "family": spec.family,
+        "canonical_kind": spec.canonical_kind,
+        "known": spec.known,
+        "required_capability": spec.required_capability,
+    })
+}
+
+/// Coverage of the CAPTCHA family in the solver catalogue: which records
+/// already claim the capability the family needs.
+async fn catalogue_coverage(spec: &FamilySpec) -> Value {
+    #[cfg(not(test))]
+    let install = if uc_env::registry::is_installed() {
+        json!({"attempted": false, "ok": true, "already_installed": true})
+    } else {
+        match uc_env::registry::install_configured_async().await {
+            Ok(count) => json!({"attempted": true, "ok": true, "records": count}),
+            Err(error) => json!({"attempted": true, "ok": false, "error": error.to_string()}),
+        }
+    };
+    #[cfg(test)]
+    let install =
+        json!({"attempted": false, "ok": true, "reason": "unit tests use the built-in catalogue"});
+    let catalogue = uc_env::registry::catalogue();
+    let wanted = spec
+        .required_capability
+        .as_deref()
+        .and_then(SolverCapability::parse);
+    let mut records = Vec::new();
+    if let Some(capability) = wanted {
+        for solver in &catalogue {
+            if solver.detection_only() || !solver.supports(capability) {
                 continue;
             }
-            let mut color = dark;
-            let inside_frame = inside_radius(
-                fx,
-                fy,
-                border,
-                border,
-                size as f32 - border,
-                size as f32 - border,
-            );
-            if !inside_frame {
-                color = emerald;
+            let source = if solver.is_local() {
+                "local"
+            } else if solver.is_artifact() {
+                "artifact"
             } else {
-                let gx = (fx - origin) / (cell + gap);
-                let gy = (fy - origin) / (cell + gap);
-                if gx >= 0.0 && gy >= 0.0 && gx < 2.0 && gy < 2.0 {
-                    let cx = gx.floor();
-                    let cy = gy.floor();
-                    let local_x = fx - origin - cx * (cell + gap);
-                    let local_y = fy - origin - cy * (cell + gap);
-                    if local_x <= cell && local_y <= cell {
-                        let filled = (cx as i32 + cy as i32) % 2 == 1;
-                        color = if filled { emerald } else { slate };
-                        if filled {
-                            let check = (local_x / cell + local_y / cell) > 1.35;
-                            if check {
-                                color = light;
-                            }
-                        }
-                    }
-                }
+                "store"
+            };
+            records.push(json!({
+                "slug": solver.slug,
+                "name": solver.name,
+                "version": solver.version,
+                "priority": solver.priority,
+                "capabilities": solver.capabilities.iter().map(|value| value.label()).collect::<Vec<_>>(),
+                "host_patterns": solver.host_patterns,
+                "source": source,
+                "notes": solver.notes,
+            }));
+        }
+    }
+    let note = if spec.required_capability.is_none() {
+        "no catalogue capability maps to this family; the discovering AI defines the extension and the capabilities it claims"
+    } else if records.is_empty() {
+        "no catalogue record claims the capability this family needs: the forge develops a new extension"
+    } else {
+        "catalogue records already claim the capability this family needs; the forged extension adds the discovered host-specific handling and enters the catalogue only when its live trials are proven"
+    };
+    json!({
+        "family": spec.family,
+        "known_family": spec.known,
+        "required_capability": spec.required_capability,
+        "catalogue_total": catalogue.len(),
+        "registry_installed": uc_env::registry::is_installed(),
+        "registry_install": install,
+        "records_covering_family": records.len(),
+        "records": records,
+        "note": note,
+    })
+}
+
+fn next_priority_preview() -> Value {
+    let used: BTreeSet<u16> = uc_env::registry::catalogue()
+        .iter()
+        .map(|solver| solver.priority)
+        .collect();
+    json!({
+        "next_even_slot": registry::next_priority(&used),
+        "used_priorities": used,
+        "note": "preview from the loaded catalogue; registration computes the actual slot against the target registry (registry_dir or registry_index) and the built-in records",
+    })
+}
+
+fn gates_json() -> Value {
+    json!({
+        "registration": {
+            "validation": "action \"validate\" must report valid: true (Manifest V3, referenced files exist, real PNG icons, no remote code or embedded credentials, catalogue-valid session metadata)",
+            "promoted_policy": "a policy must be promoted by action \"evaluate\" after its offline gate passed and its live trials are proven",
+            "live_trials": {
+                "min_trials": MIN_TRIALS,
+                "min_success_rate": MIN_SUCCESS_RATE,
+                "policy": "trials count for the session's current version and the promoted policy; contradictory trials are rejected",
+            },
+        },
+        "catalogue": "usemanusai/uc-solver-registry (the Google Chrome Extensions catalogue)",
+    })
+}
+
+fn session_summary(session: &ForgeSession) -> Value {
+    json!({
+        "slug": session.slug,
+        "family": session.family,
+        "name": session.name,
+        "version": session.version,
+        "status": session.status,
+        "priority": session.priority,
+        "samples": session.samples,
+        "trials": session.trials,
+        "policies": session.policies,
+        "promoted_policy": session.promoted_policy,
+    })
+}
+
+async fn run_trigger(state: &ServerState, args: &ForgeCaptchaExtensionArgs) -> ToolResult<Value> {
+    let slug_arg = non_empty(args.slug.as_deref());
+    let workspace = if let Some(dir) = non_empty(args.workspace_dir.as_deref()) {
+        ForgeWorkspace::open(PathBuf::from(dir))
+    } else if let Some(slug) = slug_arg {
+        validate_slug(slug)?;
+        ForgeWorkspace::open(state.config.forge_root.join(slug))
+    } else {
+        return Err(UcMcpError::InvalidArgument(
+            "slug is required for action \"trigger\" (kebab-case extension slug, 2-64 characters); alternatively pass workspace_dir of an existing session"
+                .to_string(),
+        ));
+    };
+    workspace.create_dirs()?;
+    let existing = if workspace.has_session() {
+        Some(workspace.load_session()?)
+    } else {
+        None
+    };
+    let slug = match slug_arg {
+        Some(slug) => slug.to_string(),
+        None => match &existing {
+            Some(session) => session.slug.clone(),
+            None => {
+                let name = workspace
+                    .root()
+                    .file_name()
+                    .and_then(|value| value.to_str())
+                    .unwrap_or("");
+                validate_slug(name)?;
+                name.to_string()
             }
-            raw.extend_from_slice(&color);
+        },
+    };
+    validate_slug(&slug)?;
+    let at = now_rfc3339();
+
+    // Validate every caller-supplied field before creating anything.
+    let version_arg = non_empty(args.version.as_deref());
+    if let Some(version) = version_arg {
+        validate_version(version)?;
+    }
+    if let Some(name) = non_empty(args.name.as_deref()) {
+        if name.chars().count() > 160 {
+            return Err(UcMcpError::InvalidArgument(
+                "name must be 160 characters or fewer".to_string(),
+            ));
         }
     }
-    let mut zlib = vec![0x78, 0x01];
-    let mut chunks = raw.chunks(65535).peekable();
-    let mut has_chunks = false;
-    while let Some(chunk) = chunks.next() {
-        has_chunks = true;
-        let last = chunks.peek().is_none();
-        zlib.push(if last { 1 } else { 0 });
-        let len = chunk.len() as u16;
-        zlib.extend_from_slice(&len.to_le_bytes());
-        zlib.extend_from_slice(&(!len).to_le_bytes());
-        zlib.extend_from_slice(chunk);
+    if !args.host_patterns.is_empty() {
+        validate_host_patterns(&args.host_patterns)?;
     }
-    if !has_chunks {
-        zlib.extend_from_slice(&[1, 0, 0, 0xFF, 0xFF]);
+    if !args.capabilities.is_empty() {
+        validate_capabilities(&args.capabilities)?;
     }
-    zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
-
-    let mut png = Vec::new();
-    png.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
-    let mut ihdr = Vec::new();
-    ihdr.extend_from_slice(&size.to_be_bytes());
-    ihdr.extend_from_slice(&size.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
-    png.extend_from_slice(&png_chunk(b"IHDR", &ihdr));
-    png.extend_from_slice(&png_chunk(b"IDAT", &zlib));
-    png.extend_from_slice(&png_chunk(b"IEND", &[]));
-    png
-}
-
-fn fill_template(template: &str, replacements: &[(&str, &str)]) -> String {
-    let mut out = template.to_string();
-    for (key, value) in replacements {
-        out = out.replace(key, value);
+    if !args.secret_fields.is_empty() {
+        validate_secret_fields(&args.secret_fields)?;
     }
-    out
-}
+    if let Some(priority) = args.priority {
+        if priority > registry::MAX_PRIORITY {
+            return Err(UcMcpError::InvalidArgument(format!(
+                "priority {priority} is outside the catalogue range 0-{}",
+                registry::MAX_PRIORITY
+            )));
+        }
+    }
 
-fn html_escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
+    let skills_dir = non_empty(args.skills_dir.as_deref())
+        .map(PathBuf::from)
+        .or_else(skills_dir_from_env);
+    let (forge_skill, payload) = trigger_json(skills_dir.as_deref(), args.include_related_skills);
 
-fn extension_readme(
-    name: &str,
-    slug: &str,
-    version: &str,
-    plan: &FamilyPlan,
-    host_patterns: &[String],
-) -> String {
-    let scope = if host_patterns.is_empty() {
-        "every host (`<all_urls>`)".to_string()
-    } else {
-        host_patterns
-            .iter()
-            .map(|host| format!("`{host}`"))
-            .collect::<Vec<_>>()
-            .join(", ")
+    let family_arg = non_empty(args.captcha_kind.as_deref());
+    let spec = match family_arg {
+        Some(raw) => Some(resolve_family(raw)?),
+        None => None,
     };
-    let capabilities = plan.capabilities.join(", ");
-    let vision = if plan.needs_vision {
-        "Recognition steps call the BYOK vision provider configured in the popup (provider preset, base URL, model, API key). The key is stored in `chrome.storage.local` only and is never written by the forge."
-    } else {
-        "The token widget needs only a click; no provider key is required."
+
+    let mut session = match existing {
+        Some(mut current) => {
+            if let Some(spec) = &spec {
+                if spec.family != current.family {
+                    return Err(UcMcpError::InvalidArgument(format!(
+                        "slug '{slug}' already belongs to the `{}` family; choose a new slug for the `{}` family",
+                        current.family, spec.family
+                    )));
+                }
+                current.family_source = spec.source.clone();
+            }
+            if let Some(name) = non_empty(args.name.as_deref()) {
+                current.name = name.to_string();
+            }
+            if let Some(version) = version_arg {
+                if version != current.version && current.status == "registered" {
+                    current.status = "triggered".to_string();
+                }
+                current.version = version.to_string();
+            }
+            if let Some(description) = non_empty(args.description.as_deref()) {
+                current.description = description.to_string();
+            }
+            if !args.host_patterns.is_empty() {
+                current.host_patterns = args
+                    .host_patterns
+                    .iter()
+                    .map(|host| host.trim().to_ascii_lowercase())
+                    .collect();
+            }
+            if !args.capabilities.is_empty() {
+                current.capabilities = args.capabilities.clone();
+            }
+            if !args.secret_fields.is_empty() {
+                current.secret_fields = args.secret_fields.clone();
+            }
+            if let Some(priority) = args.priority {
+                current.priority = Some(priority);
+            }
+            current
+        }
+        None => {
+            let Some(spec) = &spec else {
+                return Err(UcMcpError::InvalidArgument(format!(
+                    "captcha_kind is required to start a new forge session for '{slug}': pass a uc-captcha kind (image_grid, image_text, numeric, math, slider, rotate, image_point, click_order, audio, recaptcha_v2, recaptcha_v3, hcaptcha, turnstile, geetest, funcaptcha), `auto`, or the name of the new family"
+                )));
+            };
+            let name = non_empty(args.name.as_deref())
+                .map(str::to_string)
+                .unwrap_or_else(|| title_from_slug(&slug));
+            let version = version_arg.unwrap_or("1.0.0").to_string();
+            let description = non_empty(args.description.as_deref())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("Solves the `{}` CAPTCHA challenge.", spec.family));
+            let capabilities = if !args.capabilities.is_empty() {
+                args.capabilities.clone()
+            } else if let Some(required) = spec.required_capability.as_deref() {
+                vec![required.to_string(), "detection".to_string()]
+            } else {
+                Vec::new()
+            };
+            let host_patterns = args
+                .host_patterns
+                .iter()
+                .map(|host| host.trim().to_ascii_lowercase())
+                .collect();
+            ForgeSession {
+                schema_version: workspace::SESSION_SCHEMA_VERSION,
+                slug: slug.clone(),
+                family: spec.family.clone(),
+                family_source: spec.source.clone(),
+                canonical_kind: spec.canonical_kind.clone(),
+                family_known: spec.known,
+                name,
+                version,
+                description,
+                host_patterns,
+                capabilities,
+                secret_fields: args.secret_fields.clone(),
+                priority: args.priority,
+                status: "triggered".to_string(),
+                skill_sha256: forge_skill.sha256.clone(),
+                created_at: at.clone(),
+                updated_at: at.clone(),
+                evidence: None,
+                ocr_runs: 0,
+                samples: 0,
+                trials: 0,
+                policies: 0,
+                promoted_policy: None,
+                validation: None,
+                package: None,
+                registration: None,
+                events: Vec::new(),
+            }
+        }
     };
-    format!(
-        r#"# {name}
+    session.skill_sha256 = forge_skill.sha256.clone();
+    session.updated_at = at.clone();
+    workspace.save_session(&session)?;
 
-Manifest V3 Chrome extension solver forged for the `{kind}` CAPTCHA family.
+    let spec_for_coverage = spec.clone().unwrap_or_else(|| FamilySpec {
+        source: session.family_source.clone(),
+        family: session.family.clone(),
+        canonical_kind: session.canonical_kind.clone(),
+        required_capability: session
+            .canonical_kind
+            .as_deref()
+            .and_then(uc_captcha::puzzle::required_capability)
+            .map(str::to_string),
+        known: session.family_known,
+    });
+    let coverage = catalogue_coverage(&spec_for_coverage).await;
 
-- Slug: `{slug}`
-- Version: `{version}`
-- Family: `{kind}` — {summary}
-- Capabilities: `{capabilities}`
-- Host scope: {scope}
+    // Auto-capture live evidence when a browser session is named or live.
+    let browser_session = non_empty(args.session_id.as_deref());
+    let capture = if args.capture_on_trigger
+        && (browser_session.is_some() || state.sessions.len().await > 0)
+    {
+        match evidence::capture_evidence(
+            state,
+            &workspace,
+            browser_session,
+            non_empty(args.target_url.as_deref()),
+            args.full_page,
+        )
+        .await
+        {
+            Ok(summary) => {
+                session.evidence = Some(summary.clone());
+                session.updated_at = now_rfc3339();
+                workspace.save_session(&session)?;
+                json!({
+                    "attempted": true,
+                    "ok": true,
+                    "url": summary["url"],
+                    "challenge_stage": summary["challenge_stage"],
+                    "screenshots": summary["screenshots"],
+                    "summary_path": workspace.evidence_dir().join(evidence::SUMMARY_FILE).display().to_string(),
+                })
+            }
+            Err(error) => json!({
+                "attempted": true,
+                "ok": false,
+                "error": error.to_string(),
+                "hint": "keep a headful Chrome session live with mcp_uc_browser_launch, navigate to the challenge, then call action \"capture\" with its session_id",
+            }),
+        }
+    } else {
+        json!({
+            "attempted": false,
+            "reason": "no live browser session and no session_id given; launch one with mcp_uc_browser_launch, open the challenge, then call action \"capture\"",
+        })
+    };
 
-## Layout
+    // Auto-OCR when images are given.
+    let ocr = if !args.images.is_empty() {
+        let result = ocr::run_ocr(&workspace, &args.images, &args.previous_answers)?;
+        session = workspace.load_session()?;
+        Some(result)
+    } else {
+        None
+    };
 
-```
-manifest.json          Manifest V3 manifest
-src/solver.js          shared solver engine (detect, click, grid, text, slider, points, rotate, audio)
-src/content.js         content script (every frame): detects the challenge and drives the engine
-src/background.js      service worker: settings, BYOK vision/transcription bridge, solve statistics
-src/popup.html|css|js  operator popup: enable, auto-solve, provider, model, API key, Solve now / Detect
-icons/icon{{16,48,128}}.png
-README.md              this file
-```
+    let mut response = json!({
+        "action": "trigger",
+        "trigger": payload["trigger"],
+        "skill": payload["skill"],
+        "session": session.to_json(),
+        "workspace": workspace_json(&workspace),
+        "family": family_json(&spec_for_coverage),
+        "catalogue": coverage,
+        "priority_preview": next_priority_preview(),
+        "vocabularies": {
+            "capabilities": capability_vocabulary(),
+            "secret_fields": secret_field_vocabulary(),
+        },
+        "workflow": FORGE_WORKFLOW,
+        "gates": gates_json(),
+        "capture": capture,
+        "ocr": ocr,
+        "next_steps": [
+            format!("Read the returned SKILL.md and follow it: you are the AI that discovered this CAPTCHA family, so you design and write the extension in {}.", workspace.extension_dir().display()),
+            "Use action \"capture\" on the live headful Chrome session for real REA evidence (snapshot, HAR, API, OpenAPI, screenshots) and action \"ocr\" for the local OCR judge readings.",
+            "Record every real observation with action \"sample\" (outcome, verdict, timing, arithmetic check, screenshot) so the RL corpus, visual-signature map and policy replay learn from it.",
+            "Create and evaluate policies with action \"evaluate\", then record live canary trials with action \"trial\" until the promoted policy is proven (~8/10).",
+            "Run action \"validate\" and \"package\", then action \"register\" with registry_dir pointing at a uc-solver-registry checkout (or registry_index for a local index.json).",
+        ],
+    });
+    if let Some(object) = response.as_object_mut() {
+        // Keep the `ocr` field only when OCR ran, and keep the payload compact.
+        if object.get("ocr").map(Value::is_null).unwrap_or(false) {
+            object.remove("ocr");
+        }
+    }
+    Ok(response)
+}
 
-## How it solves
+async fn run_status(state: &ServerState, args: &ForgeCaptchaExtensionArgs) -> ToolResult<Value> {
+    let workspace = resolve_workspace(state, args.slug.as_deref(), args.workspace_dir.as_deref())?;
+    let session = workspace.load_session()?;
+    let validation = validate_extension(&workspace, &session);
+    let knowledge = knowledge_summary(&workspace)?;
+    let store = PolicyStore::load(&workspace.policies_path())?;
+    let trials = load_trials(&workspace)?;
+    let promoted = store.promoted.clone();
+    let gate = trial_gate(&trials, &session.version, promoted.as_deref());
+    let validation_ok = validation.valid();
+    let policy_promoted = promoted
+        .as_deref()
+        .map(|id| {
+            store
+                .find(id)
+                .map(|policy| policy.status == "promoted")
+                .unwrap_or(false)
+        })
+        .unwrap_or(false);
+    let trials_proven = gate["gate"]["proven"].as_bool() == Some(true);
+    let mut blocking = Vec::new();
+    if !validation_ok {
+        blocking.push(format!(
+            "validation: {} problem(s); run action \"validate\" for the list",
+            validation.problems.len()
+        ));
+    }
+    if !policy_promoted {
+        blocking.push(
+            "policy: no promoted policy yet; record samples, run action \"evaluate\" and prove a policy with live trials"
+                .to_string(),
+        );
+    }
+    if !trials_proven {
+        blocking.push(format!(
+            "trials: {}",
+            gate["gate"]["reason"].as_str().unwrap_or("not proven")
+        ));
+    }
+    let policies: Vec<Value> = store
+        .policies
+        .iter()
+        .map(|policy| {
+            json!({
+                "id": policy.id,
+                "name": policy.name,
+                "status": policy.status,
+                "parent": policy.parent,
+                "rollback_to": policy.rollback_to,
+                "offline_gate_passed": policy.offline_gate.as_ref().and_then(|gate| gate.get("passed")).cloned().unwrap_or(Value::Bool(false)),
+                "trials_proven": policy.trials.as_ref().and_then(|trials| trials.pointer("/gate/proven")).cloned().unwrap_or(Value::Bool(false)),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "action": "status",
+        "session": session.to_json(),
+        "summary": session_summary(&session),
+        "workspace": workspace_json(&workspace),
+        "gates": {
+            "validation": {
+                "ok": validation_ok,
+                "problems": validation.problems,
+                "warnings": validation.warnings,
+                "files": validation.files.len(),
+            },
+            "policy": {
+                "promoted": policy_promoted,
+                "promoted_policy": promoted,
+                "policies": policies,
+            },
+            "trials": gate,
+            "ready_to_register": validation_ok && policy_promoted && trials_proven,
+            "blocking": blocking,
+        },
+        "knowledge": knowledge,
+        "package": session.package,
+        "registration": session.registration,
+        "events": session.events,
+        "next_steps": if validation_ok && policy_promoted && trials_proven {
+            json!([
+                "Every gate passed: run action \"package\" if the extension changed, then action \"register\" with registry_dir or registry_index."
+            ])
+        } else {
+            json!(blocking)
+        },
+    }))
+}
 
-1. `src/solver.js` loads in every frame (`all_frames: true`). Each frame detects what
-   it can see locally: the token field, image-grid tiles, the prompt, the checkbox or
-   anchor, the text input and image, the slider or rotate handle, the audio element.
-2. The checkbox/anchor frame clicks the widget; the challenge frame that appears
-   reads the tiles (or image, track, audio) and asks the operator's vision provider
-   for the answer, clicking the tiles or typing the reading with human-paced pointer
-   and keyboard events, then verifies and waits for the token.
-3. `src/background.js` holds the settings and solve statistics and performs the
-   provider HTTP calls (OpenAI-compatible chat/completions and audio/transcriptions,
-   Anthropic messages, Gemini generateContent), so page CSP and CORS never block a
-   recognition request.
-4. The popup shows attempts/solved/failed counters, edits the provider settings and
-   can run Solve now / Detect on the active tab.
-
-{vision}
-
-## Load it
-
-In Chrome: `chrome://extensions` → Developer mode → Load unpacked → this folder.
-In UC-2-MCP: pass the folder in `mcp_uc_browser_launch`'s `extension_dirs`, or
-register it in the solver registry (`record.json` next to this README) and let
-`mcp_uc_seed_session` install it.
-
-## Register it
-
-`record.json` is a uc-solver-registry schema-v1 record validated with the same
-rules as the registry CI. Copy it to `registry/extensions/{slug}.json` in
-usemanusai/uc-solver-registry, run `npm run build`, and open the pull request;
-`mcp_uc_list_solvers` then reports the extension as a catalogue record.
-
-## Selectors
-
-The family defaults live in the injected `FORGE_DEFAULTS.selectors`. Override any
-role (token_field, checkbox, tile, prompt, image, input, submit, verify, refresh,
-slider_handle, slider_track, rotate_handle, audio, widget) by forging again with
-`selectors` or by editing `src/background.js`.
-"#,
-        name = name,
-        slug = slug,
-        version = version,
-        kind = plan.kind,
-        summary = plan.summary,
-        capabilities = capabilities,
-        scope = scope,
-        vision = vision,
+async fn run_capture(state: &ServerState, args: &ForgeCaptchaExtensionArgs) -> ToolResult<Value> {
+    let workspace = resolve_workspace(state, args.slug.as_deref(), args.workspace_dir.as_deref())?;
+    let _session = workspace.load_session()?;
+    let summary = evidence::capture_evidence(
+        state,
+        &workspace,
+        non_empty(args.session_id.as_deref()),
+        non_empty(args.target_url.as_deref()),
+        args.full_page,
     )
+    .await?;
+    let mut session = workspace.load_session()?;
+    session.evidence = Some(summary.clone());
+    session.updated_at = now_rfc3339();
+    workspace.save_session(&session)?;
+    Ok(json!({
+        "action": "capture",
+        "captured": true,
+        "summary": summary,
+        "summary_path": workspace.evidence_dir().join(evidence::SUMMARY_FILE).display().to_string(),
+        "evidence_dir": workspace.evidence_dir().display().to_string(),
+        "note": "the next step is action \"ocr\" on the captured screenshots (or pass their paths in images) so the judge panel readings are linked into the RL samples",
+    }))
 }
 
-fn write_tree(dir: &Path, files: &[(String, Vec<u8>)]) -> ToolResult<()> {
-    for (relative, bytes) in files {
-        let path = dir.join(relative);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| UcMcpError::IoAt {
-                path: parent.display().to_string(),
-                source: error,
-            })?;
-        }
-        std::fs::write(&path, bytes).map_err(|error| UcMcpError::IoAt {
-            path: path.display().to_string(),
-            source: error,
-        })?;
+async fn run_ocr(state: &ServerState, args: &ForgeCaptchaExtensionArgs) -> ToolResult<Value> {
+    let workspace = resolve_workspace(state, args.slug.as_deref(), args.workspace_dir.as_deref())?;
+    let _session = workspace.load_session()?;
+    let mut result = ocr::run_ocr(&workspace, &args.images, &args.previous_answers)?;
+    if let Some(object) = result.as_object_mut() {
+        object.insert("action".to_string(), json!("ocr"));
     }
-    Ok(())
+    Ok(result)
 }
 
-fn zip_extension(
-    extension_dir: &Path,
-    archive: &Path,
-    entries: &[(String, Vec<u8>)],
-) -> ToolResult<()> {
-    if let Some(parent) = archive.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| UcMcpError::IoAt {
-            path: parent.display().to_string(),
-            source: error,
-        })?;
-    }
-    let file = std::fs::File::create(archive).map_err(|error| UcMcpError::IoAt {
-        path: archive.display().to_string(),
-        source: error,
-    })?;
-    let mut writer = zip::ZipWriter::new(file);
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    for (relative, bytes) in entries {
-        writer
-            .start_file(relative.clone(), options)
-            .map_err(|error| UcMcpError::Unsupported(format!("zip entry {relative}: {error}")))?;
-        writer.write_all(bytes).map_err(|error| UcMcpError::IoAt {
-            path: archive.display().to_string(),
-            source: error,
-        })?;
-    }
-    writer
-        .finish()
-        .map_err(|error| UcMcpError::Unsupported(format!("zip finish: {error}")))?;
-    let _ = extension_dir;
-    Ok(())
+async fn run_sample(state: &ServerState, args: &ForgeCaptchaExtensionArgs) -> ToolResult<Value> {
+    let workspace = resolve_workspace(state, args.slug.as_deref(), args.workspace_dir.as_deref())?;
+    let session = workspace.load_session()?;
+    let Some(input) = args.sample.as_ref() else {
+        return Err(UcMcpError::InvalidArgument(
+            "sample is required for action \"sample\": pass the real observation (outcome, verdict or verdict_code, timing, screenshot, prompt, answer, expected_answer, ...)"
+                .to_string(),
+        ));
+    };
+    let sample = record_sample(&workspace, &session, input)?;
+    let saved = workspace.load_session()?;
+    Ok(json!({
+        "action": "sample",
+        "recorded": true,
+        "sample": sample,
+        "summary": session_summary(&saved),
+        "knowledge": knowledge_summary(&workspace)?,
+    }))
 }
 
-/// Develop a complete Chrome extension solver for an uncovered CAPTCHA family.
+async fn run_evaluate(state: &ServerState, args: &ForgeCaptchaExtensionArgs) -> ToolResult<Value> {
+    let workspace = resolve_workspace(state, args.slug.as_deref(), args.workspace_dir.as_deref())?;
+    let mut session = workspace.load_session()?;
+    let policy = match args.policy.as_ref() {
+        Some(input) => Some(create_or_update_policy(&workspace, &mut session, input)?),
+        None => None,
+    };
+    let policy_id = policy.as_ref().map(|value| value.id.clone());
+    let replay = evaluate_policies(&workspace, &mut session)?;
+    workspace.save_session(&session)?;
+    let store = PolicyStore::load(&workspace.policies_path())?;
+    let updated_policy = policy_id
+        .as_deref()
+        .and_then(|id| store.find(id))
+        .map(|value| value.to_json());
+    let policies: Vec<Value> = store
+        .policies
+        .iter()
+        .map(|policy| {
+            json!({
+                "id": policy.id,
+                "name": policy.name,
+                "status": policy.status,
+                "parent": policy.parent,
+                "rollback_to": policy.rollback_to,
+                "offline_gate": policy.offline_gate,
+                "metrics": policy.metrics,
+                "trials": policy.trials,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "action": "evaluate",
+        "policy": updated_policy,
+        "replay": replay,
+        "promoted": store.promoted,
+        "policies": policies,
+        "summary": session_summary(&session),
+        "knowledge": knowledge_summary(&workspace)?,
+        "note": "a policy is promoted when its offline gate passed and its live trials for the current version are proven (~8/10); record trials with action \"trial\"",
+    }))
+}
+
+async fn run_trial(state: &ServerState, args: &ForgeCaptchaExtensionArgs) -> ToolResult<Value> {
+    let workspace = resolve_workspace(state, args.slug.as_deref(), args.workspace_dir.as_deref())?;
+    let mut session = workspace.load_session()?;
+    let Some(input) = args.trial.as_ref() else {
+        return Err(UcMcpError::InvalidArgument(
+            "trial is required for action \"trial\": pass the real live attempt (success, verdict or verdict_code, solve_ms, screenshot, url, ...)"
+                .to_string(),
+        ));
+    };
+    let mut result = record_trial(&workspace, &mut session, input)?;
+    if let Some(object) = result.as_object_mut() {
+        object.insert("action".to_string(), json!("trial"));
+        object.insert("summary".to_string(), session_summary(&session));
+    }
+    Ok(result)
+}
+
+async fn run_validate(state: &ServerState, args: &ForgeCaptchaExtensionArgs) -> ToolResult<Value> {
+    let workspace = resolve_workspace(state, args.slug.as_deref(), args.workspace_dir.as_deref())?;
+    let mut session = workspace.load_session()?;
+    let report: ValidationReport = validate_extension(&workspace, &session);
+    let at = now_rfc3339();
+    let mut result = report.to_json();
+    if let Some(object) = result.as_object_mut() {
+        object.insert("action".to_string(), json!("validate"));
+        object.insert(
+            "extension_dir".to_string(),
+            json!(workspace.extension_dir().display().to_string()),
+        );
+        object.insert("session_status".to_string(), json!(session.status));
+    }
+    session.validation = Some(report.to_json());
+    session.updated_at = at;
+    workspace.save_session(&session)?;
+    Ok(result)
+}
+
+async fn run_package(state: &ServerState, args: &ForgeCaptchaExtensionArgs) -> ToolResult<Value> {
+    let workspace = resolve_workspace(state, args.slug.as_deref(), args.workspace_dir.as_deref())?;
+    let mut session = workspace.load_session()?;
+    let info = package_extension(&workspace, &mut session)?;
+    let mut result = info;
+    if let Some(object) = result.as_object_mut() {
+        object.insert("action".to_string(), json!("package"));
+        object.insert("packaged".to_string(), json!(true));
+        object.insert("session_status".to_string(), json!(session.status));
+    }
+    Ok(result)
+}
+
+async fn run_register(state: &ServerState, args: &ForgeCaptchaExtensionArgs) -> ToolResult<Value> {
+    let workspace = resolve_workspace(state, args.slug.as_deref(), args.workspace_dir.as_deref())?;
+    let mut session = workspace.load_session()?;
+    let input = RegisterInput {
+        registry_index: args.registry_index.clone(),
+        registry_dir: args.registry_dir.clone(),
+        artifact_url: args.artifact_url.clone(),
+        notes: args.notes.clone(),
+        priority: args.priority,
+        reason: args.reason.clone(),
+    };
+    let mut result = register_extension(&workspace, &mut session, &input)?;
+    if let Some(object) = result.as_object_mut() {
+        object.insert("action".to_string(), json!("register"));
+    }
+    Ok(result)
+}
+
+async fn run_rollback(state: &ServerState, args: &ForgeCaptchaExtensionArgs) -> ToolResult<Value> {
+    let workspace = resolve_workspace(state, args.slug.as_deref(), args.workspace_dir.as_deref())?;
+    let mut session = workspace.load_session()?;
+    let mut result = rollback_extension(
+        &workspace,
+        &mut session,
+        args.registry_index.as_deref(),
+        args.registry_dir.as_deref(),
+        args.reason.as_deref(),
+    )?;
+    if let Some(object) = result.as_object_mut() {
+        object.insert("action".to_string(), json!("rollback"));
+    }
+    Ok(result)
+}
+
+/// Run one action of the autonomous CAPTCHA extension forge.
 pub async fn forge_captcha_extension(
     state: &ServerState,
     args: ForgeCaptchaExtensionArgs,
 ) -> ToolResult<Value> {
-    let slug = args.slug.trim().to_string();
-    validate_slug(&slug)?;
-    if solvers().iter().any(|solver| solver.slug == slug) {
-        return Err(UcMcpError::InvalidArgument(format!(
-            "slug '{slug}' is already a built-in catalogue record; pick a new slug for the forged extension"
-        )));
+    match args.action {
+        ForgeAction::Trigger => run_trigger(state, &args).await,
+        ForgeAction::Status => run_status(state, &args).await,
+        ForgeAction::Capture => run_capture(state, &args).await,
+        ForgeAction::Ocr => run_ocr(state, &args).await,
+        ForgeAction::Sample => run_sample(state, &args).await,
+        ForgeAction::Evaluate => run_evaluate(state, &args).await,
+        ForgeAction::Trial => run_trial(state, &args).await,
+        ForgeAction::Validate => run_validate(state, &args).await,
+        ForgeAction::Package => run_package(state, &args).await,
+        ForgeAction::Register => run_register(state, &args).await,
+        ForgeAction::Rollback => run_rollback(state, &args).await,
     }
-    let kind = parse_family(&args.captcha_kind)?;
-    let mut plan = plan_for(kind)?;
-    plan.selectors = merge_selectors(plan.selectors, args.selectors.as_ref())?;
-
-    let version = args.version.clone().unwrap_or_else(|| "1.0.0".to_string());
-    validate_version(&version)?;
-    validate_host_patterns(&args.host_patterns)?;
-    let name = args
-        .name
-        .clone()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| format!("{} Solver", title_from_slug(&slug)));
-    let description = args
-        .description
-        .clone()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| format!("UC-2 forged solver ({}) — {}", plan.kind, plan.summary));
-
-    let provider = args
-        .vision_provider
-        .clone()
-        .unwrap_or_else(|| "openai".to_string())
-        .trim()
-        .to_ascii_lowercase();
-    let preset = provider_preset(&provider);
-    let base_url = args
-        .vision_base_url
-        .clone()
-        .or_else(|| preset.map(|(url, _)| url.to_string()))
-        .unwrap_or_default();
-    let model = args.vision_model.clone().unwrap_or_default();
-    let max_rounds = args.max_rounds.unwrap_or(10).clamp(1, 50);
-    let secret_fields: Vec<String> = if args.secret_fields.is_empty() {
-        if plan.needs_vision {
-            vec![
-                "byok_provider".to_string(),
-                "byok_api_key".to_string(),
-                "byok_model".to_string(),
-            ]
-        } else {
-            Vec::new()
-        }
-    } else {
-        args.secret_fields.clone()
-    };
-    for field in &secret_fields {
-        if SolverSecretField::parse(field).is_none() {
-            return Err(UcMcpError::InvalidArgument(format!(
-                "unknown secret field '{field}'; known fields: gemini_api_key, cloud_vision_api_key, custom_model, byok_provider, byok_api_key, byok_model, byok_base_url"
-            )));
-        }
-    }
-
-    let mut used_priorities: BTreeSet<u16> =
-        solvers().iter().map(|solver| solver.priority).collect();
-    for solver in uc_env::registry::catalogue() {
-        used_priorities.insert(solver.priority);
-    }
-    let mut registry_index: Option<(String, RegistryIndex)> = None;
-    if let Some(index_path) = args.registry_index.clone() {
-        let index = uc_env::registry::load(&index_path).map_err(|error| {
-            UcMcpError::InvalidArgument(format!("registry index {index_path}: {error}"))
-        })?;
-        for record in &index.extensions {
-            used_priorities.insert(record.priority);
-            if record.slug == slug {
-                return Err(UcMcpError::InvalidArgument(format!(
-                    "slug '{slug}' is already in the registry index {index_path}"
-                )));
-            }
-        }
-        registry_index = Some((index_path, index));
-    }
-    let priority = match args.priority {
-        Some(priority) => {
-            if used_priorities.contains(&priority) {
-                return Err(UcMcpError::InvalidArgument(format!(
-                    "priority {priority} is already used by another catalogue record; rotation order must be unambiguous"
-                )));
-            }
-            priority
-        }
-        None => next_priority(&used_priorities),
-    };
-
-    let extension_dir = match args.output_dir.clone() {
-        Some(dir) => PathBuf::from(dir),
-        None => state
-            .config
-            .profile_root
-            .join("forged-extensions")
-            .join(&slug),
-    };
-    if extension_dir.exists() {
-        let is_empty = std::fs::read_dir(&extension_dir)
-            .map(|mut entries| entries.next().is_none())
-            .unwrap_or(false);
-        let ours = extension_dir.join("forge.json").is_file();
-        if !is_empty && !ours {
-            return Err(UcMcpError::InvalidArgument(format!(
-                "output directory {} already exists and was not created by the forge; choose an empty directory",
-                extension_dir.display()
-            )));
-        }
-    }
-    std::fs::create_dir_all(&extension_dir).map_err(|error| UcMcpError::IoAt {
-        path: extension_dir.display().to_string(),
-        source: error,
-    })?;
-
-    let manifest = manifest_document(
-        &name,
-        &version,
-        &description,
-        &args.host_patterns,
-        &base_url,
-    );
-    let defaults = json!({
-        "slug": slug,
-        "name": name,
-        "version": version,
-        "family": plan.kind,
-        "capabilities": plan.capabilities,
-        "enabled": true,
-        "autoSolve": args.auto_solve,
-        "maxRounds": max_rounds,
-        "provider": provider,
-        "baseUrl": base_url,
-        "model": model,
-        "apiKey": "",
-        "audioModel": "",
-        "selectors": Value::Object(plan.selectors.clone()),
-    });
-    let background =
-        templates::BACKGROUND_JS.replace("{{DEFAULTS}}", &serde_json::to_string_pretty(&defaults)?);
-    let popup_html = fill_template(
-        templates::POPUP_HTML,
-        &[
-            ("{{TITLE}}", &html_escape(&name)),
-            ("{{SUBTITLE}}", &html_escape("UC-2 forged solver")),
-            ("{{FAMILY}}", &html_escape(plan.kind)),
-            ("{{VERSION}}", &html_escape(&version)),
-        ],
-    );
-    let readme = extension_readme(&name, &slug, &version, &plan, &args.host_patterns);
-    let manifest_bytes = format!("{}\n", serde_json::to_string_pretty(&manifest)?).into_bytes();
-
-    let mut files: Vec<(String, Vec<u8>)> = vec![
-        ("manifest.json".into(), manifest_bytes),
-        (
-            "src/solver.js".into(),
-            templates::SOLVER_JS.as_bytes().to_vec(),
-        ),
-        (
-            "src/content.js".into(),
-            templates::CONTENT_JS.as_bytes().to_vec(),
-        ),
-        ("src/background.js".into(), background.into_bytes()),
-        ("src/popup.html".into(), popup_html.into_bytes()),
-        (
-            "src/popup.css".into(),
-            templates::POPUP_CSS.as_bytes().to_vec(),
-        ),
-        (
-            "src/popup.js".into(),
-            templates::POPUP_JS.as_bytes().to_vec(),
-        ),
-        ("icons/icon16.png".into(), icon_png(16)),
-        ("icons/icon48.png".into(), icon_png(48)),
-        ("icons/icon128.png".into(), icon_png(128)),
-        ("README.md".into(), readme.into_bytes()),
-    ];
-
-    let generated_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let forge_marker = json!({
-        "tool": TOOL_NAME,
-        "slug": slug,
-        "family": plan.kind,
-        "version": version,
-        "generated_at": generated_at,
-        "files": files.iter().map(|(relative, _)| relative.clone()).collect::<Vec<_>>(),
-    });
-    files.push((
-        "forge.json".into(),
-        format!("{}\n", serde_json::to_string_pretty(&forge_marker)?).into_bytes(),
-    ));
-
-    write_tree(&extension_dir, &files)?;
-
-    let mut package_info = Value::Null;
-    let mut package_note = String::new();
-    if args.package {
-        let archive_relative = format!("dist/{slug}-{version}.zip");
-        let archive_path = extension_dir.join(&archive_relative);
-        let packaged: Vec<(String, Vec<u8>)> = files
-            .iter()
-            .filter(|(relative, _)| {
-                relative != "forge.json"
-                    && relative != "record.json"
-                    && !relative.starts_with("dist/")
-            })
-            .cloned()
-            .collect();
-        zip_extension(&extension_dir, &archive_path, &packaged)?;
-        let bytes = std::fs::read(&archive_path).map_err(|error| UcMcpError::IoAt {
-            path: archive_path.display().to_string(),
-            source: error,
-        })?;
-        let digest = sha256_hex(&bytes);
-        package_note = format!(
-            " Archive {archive_relative} ({size} bytes) sha256 {digest}.",
-            size = bytes.len()
-        );
-        package_info = json!({
-            "path": archive_path.display().to_string(),
-            "relative_path": archive_relative,
-            "format": "zip",
-            "sha256": digest,
-            "size_bytes": bytes.len(),
-        });
-    }
-
-    let record = RegistryExtension {
-        slug: slug.clone(),
-        name: name.clone(),
-        version: version.clone(),
-        kind: RegistryKind::Solver,
-        source: RegistrySource::Local {
-            path: extension_dir.display().to_string(),
-        },
-        capabilities: plan.capabilities.clone(),
-        priority,
-        host_patterns: args.host_patterns.clone(),
-        secret_fields: secret_fields.clone(),
-        bundle_patches: Vec::new(),
-        notes: format!(
-            "Forged by {TOOL_NAME} for the `{}` family: {}.{package_note}",
-            plan.kind, plan.summary
-        ),
-        maintainer: Some("usemanusai".to_string()),
-        min_uc_version: Some("2.0.0".to_string()),
-    };
-    let validation_index = RegistryIndex {
-        schema_version: REGISTRY_SCHEMA_VERSION,
-        generated_at: generated_at.clone(),
-        count: 1,
-        extensions: vec![record.clone()],
-    };
-    validate_index(&validation_index).map_err(|error| {
-        UcMcpError::Unsupported(format!(
-            "generated record failed registry validation: {error}"
-        ))
-    })?;
-
-    let record_json = format!("{}\n", serde_json::to_string_pretty(&record)?);
-    std::fs::write(extension_dir.join("record.json"), record_json.as_bytes()).map_err(|error| {
-        UcMcpError::IoAt {
-            path: extension_dir.join("record.json").display().to_string(),
-            source: error,
-        }
-    })?;
-
-    let mut registry_note = Value::Null;
-    if let Some((index_path, mut index)) = registry_index {
-        index.extensions.push(record.clone());
-        index.count = index.extensions.len();
-        index.generated_at = generated_at.clone();
-        validate_index(&index).map_err(|error| {
-            UcMcpError::Unsupported(format!(
-                "merged registry index {index_path} failed validation: {error}"
-            ))
-        })?;
-        let merged = format!("{}\n", serde_json::to_string_pretty(&index)?);
-        std::fs::write(&index_path, merged.as_bytes()).map_err(|error| UcMcpError::IoAt {
-            path: index_path.clone(),
-            source: error,
-        })?;
-        registry_note = json!({
-            "index": index_path,
-            "count": index.count,
-            "merged": true,
-        });
-    }
-
-    let mut file_list: Vec<String> = files.iter().map(|(relative, _)| relative.clone()).collect();
-    file_list.push("record.json".into());
-    if args.package {
-        file_list.push(format!("dist/{slug}-{version}.zip"));
-    }
-
-    Ok(json!({
-        "forged": true,
-        "slug": slug,
-        "name": name,
-        "version": version,
-        "captcha_kind": plan.kind,
-        "capabilities": plan.capabilities,
-        "priority": priority,
-        "host_patterns": args.host_patterns,
-        "secret_fields": secret_fields,
-        "needs_vision": plan.needs_vision,
-        "extension_dir": extension_dir.display().to_string(),
-        "files": file_list,
-        "manifest": manifest,
-        "package": package_info,
-        "record": record,
-        "record_path": extension_dir.join("record.json").display().to_string(),
-        "registry": registry_note,
-        "validation": { "ok": true, "problems": [] },
-        "next_steps": [
-            format!("Load {} in Chrome (chrome://extensions -> Load unpacked) or pass it in mcp_uc_browser_launch's extension_dirs.", extension_dir.display()),
-            "Open the extension popup and set the provider model and API key when the family needs recognition (the key stays in chrome.storage.local).",
-            format!("Register record.json as registry/extensions/{slug}.json in usemanusai/uc-solver-registry, run `npm run build`, and open the pull request; mcp_uc_list_solvers then exposes the record."),
-            format!("Or forge with registry_index set to a local registry index.json to merge the record immediately (priority {priority}).")
-        ]
-    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::extension_forge::validate::tests_support::write_valid_extension;
 
-    async fn state_in(dir: &Path) -> std::sync::Arc<ServerState> {
+    async fn state_in(dir: &std::path::Path) -> std::sync::Arc<ServerState> {
         ServerState::new(crate::config::ServerConfig {
             settings_path: None,
             egress_proxy: None,
             telemetry_db: dir.join("telemetry.sqlite"),
             profile_root: dir.join("profiles"),
+            forge_root: dir.join("forge"),
             chrome_binary: None,
             max_sessions: 2,
             tool_timeout: std::time::Duration::from_secs(30),
@@ -1328,319 +1043,561 @@ mod tests {
         .expect("state")
     }
 
-    fn args(kind: &str, slug: &str, output: &Path) -> ForgeCaptchaExtensionArgs {
+    fn trigger_args(slug: &str, kind: &str) -> ForgeCaptchaExtensionArgs {
         ForgeCaptchaExtensionArgs {
-            captcha_kind: kind.to_string(),
-            slug: slug.to_string(),
-            name: None,
-            version: None,
-            description: None,
-            host_patterns: Vec::new(),
-            priority: None,
-            output_dir: Some(output.display().to_string()),
-            package: true,
-            secret_fields: Vec::new(),
-            auto_solve: true,
-            max_rounds: None,
-            vision_provider: None,
-            vision_model: None,
-            vision_base_url: None,
-            selectors: None,
-            registry_index: None,
+            action: ForgeAction::Trigger,
+            slug: Some(slug.to_string()),
+            captcha_kind: Some(kind.to_string()),
+            ..ForgeCaptchaExtensionArgs::default()
         }
-    }
-
-    #[test]
-    fn icon_png_is_a_real_png() {
-        let png = icon_png(48);
-        assert_eq!(&png[..8], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
-        assert_eq!(&png[12..16], b"IHDR");
-        let width = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
-        let height = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
-        assert_eq!((width, height), (48, 48));
-        assert_eq!(&png[png.len() - 8..png.len() - 4], b"IEND");
     }
 
     #[tokio::test]
-    async fn forging_an_image_grid_extension_writes_a_complete_valid_tree() {
+    async fn trigger_serves_the_skill_and_creates_the_workspace() {
         let dir = tempfile::tempdir().unwrap();
         let state = state_in(dir.path()).await;
-        let output = dir.path().join("ext");
-        let result = forge_captcha_extension(&state, args("image_grid", "acme-grid", &output))
+        let mut args = trigger_args("acme-widget", "image_grid");
+        args.host_patterns = vec!["Example.com".into()];
+        args.secret_fields = vec!["byok_api_key".into()];
+        let result = forge_captcha_extension(&state, args)
             .await
-            .expect("forge");
-        assert_eq!(result["forged"], true);
-        assert_eq!(result["captcha_kind"], "image_grid");
-        assert_eq!(result["capabilities"], json!(["image_grid", "detection"]));
+            .expect("trigger");
+        assert_eq!(result["action"], "trigger");
+        assert_eq!(result["trigger"]["kind"], "skill");
         assert_eq!(
-            result["secret_fields"],
-            json!(["byok_provider", "byok_api_key", "byok_model"])
+            result["trigger"]["skill"],
+            "autonomous-captcha-extension-forge"
+        );
+        assert_eq!(
+            result["skill"]["name"],
+            "autonomous-captcha-extension-forge"
+        );
+        let content = result["skill"]["content"].as_str().unwrap();
+        assert!(content.starts_with("---"));
+        assert!(content.contains("autonomous-captcha-extension-forge"));
+        assert!(result["skill"]["sha256"].as_str().unwrap().len() == 64);
+        assert!(result["skill"]["bytes"].as_u64().unwrap() > 1000);
+        let phases = result["skill"]["phases"].as_array().unwrap();
+        assert!(phases.len() >= 5, "phases: {phases:?}");
+        let related = result["skill"]["related"].as_array().unwrap();
+        let related_names: Vec<&str> = related
+            .iter()
+            .map(|skill| skill["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            related_names,
+            vec![
+                "autonomous-reinforcement-learning",
+                "autonomous-rea-full-capture",
+                "autonomous-challenge-forge"
+            ]
+        );
+        assert!(related.iter().all(|skill| skill.get("content").is_none()));
+
+        assert_eq!(result["session"]["slug"], "acme-widget");
+        assert_eq!(result["session"]["family"], "image_grid");
+        assert_eq!(result["session"]["status"], "triggered");
+        assert_eq!(result["session"]["version"], "1.0.0");
+        assert_eq!(result["session"]["name"], "Acme Widget");
+        assert_eq!(result["session"]["host_patterns"], json!(["example.com"]));
+        assert_eq!(
+            result["session"]["capabilities"],
+            json!(["image_grid", "detection"])
+        );
+        assert_eq!(result["session"]["secret_fields"], json!(["byok_api_key"]));
+        assert_eq!(result["family"]["required_capability"], "image_grid");
+        assert_eq!(result["family"]["known"], true);
+
+        let workspace_dir = dir.path().join("forge/acme-widget");
+        assert!(workspace_dir.join("session.json").is_file());
+        assert!(workspace_dir.join("extension").is_dir());
+        assert!(workspace_dir.join("evidence/screenshots").is_dir());
+        assert!(workspace_dir.join("knowledge").is_dir());
+        assert!(workspace_dir.join("ocr").is_dir());
+        assert_eq!(
+            result["workspace"]["dir"],
+            workspace_dir.display().to_string()
         );
 
-        for relative in [
-            "manifest.json",
-            "src/solver.js",
-            "src/content.js",
-            "src/background.js",
-            "src/popup.html",
-            "src/popup.css",
-            "src/popup.js",
-            "icons/icon16.png",
-            "icons/icon48.png",
-            "icons/icon128.png",
-            "README.md",
-            "forge.json",
-            "record.json",
-        ] {
-            assert!(output.join(relative).is_file(), "missing {relative}");
-        }
-        let manifest: Value =
-            serde_json::from_str(&std::fs::read_to_string(output.join("manifest.json")).unwrap())
-                .unwrap();
-        assert_eq!(manifest["manifest_version"], 3);
+        // Catalogue coverage reports the records that claim image_grid.
+        assert!(result["catalogue"]["catalogue_total"].as_u64().unwrap() >= 10);
+        let covering: Vec<&str> = result["catalogue"]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|record| record["slug"].as_str().unwrap())
+            .collect();
         assert_eq!(
-            manifest["background"]["service_worker"],
-            "src/background.js"
+            covering,
+            vec!["captcha-helper"],
+            "only captcha-helper claims image_grid"
         );
-        assert_eq!(manifest["content_scripts"][0]["all_frames"], true);
-        assert_eq!(
-            manifest["content_scripts"][0]["js"],
-            json!(["src/solver.js", "src/content.js"])
-        );
-        assert_eq!(manifest["host_permissions"], json!(["<all_urls>"]));
-        assert_eq!(manifest["icons"]["128"], "icons/icon128.png");
-
-        let background = std::fs::read_to_string(output.join("src/background.js")).unwrap();
-        assert!(background.contains("\"family\": \"image_grid\""));
-        assert!(background.contains("\"tiles\"") || background.contains("tile"));
-        assert!(!background.contains("{{DEFAULTS}}"));
-
-        let zip_path = output.join("dist/acme-grid-1.0.0.zip");
-        assert!(zip_path.is_file(), "zip missing");
-        let package = &result["package"];
-        assert_eq!(package["format"], "zip");
-        let bytes = std::fs::read(&zip_path).unwrap();
-        assert_eq!(package["sha256"], sha256_hex(&bytes));
-        assert_eq!(package["size_bytes"], bytes.len());
-        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
-        assert!(archive.by_name("manifest.json").is_ok());
-        assert!(archive.by_name("src/solver.js").is_ok());
+        assert!(!covering.contains(&"raptor-turnstile"), "{covering:?}");
         assert!(
-            archive.by_name("record.json").is_err(),
-            "record must not be packaged"
+            result["priority_preview"]["next_even_slot"]
+                .as_u64()
+                .unwrap()
+                >= 44
         );
-        assert!(
-            archive.by_name("forge.json").is_err(),
-            "forge marker must not be packaged"
+        assert!(result["vocabularies"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("image_grid")));
+        assert!(result["vocabularies"]["secret_fields"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("byok_api_key")));
+        assert_eq!(result["capture"]["attempted"], false);
+        assert!(result.get("ocr").is_none());
+        assert_eq!(
+            result["gates"]["registration"]["live_trials"]["min_trials"],
+            10
+        );
+        assert_eq!(
+            result["gates"]["registration"]["live_trials"]["min_success_rate"],
+            0.8
         );
 
-        let record: RegistryExtension =
-            serde_json::from_str(&result["record"].to_string()).unwrap();
-        let index = RegistryIndex {
-            schema_version: REGISTRY_SCHEMA_VERSION,
-            generated_at: "2027-01-01T00:00:00Z".into(),
-            count: 1,
-            extensions: vec![record.clone()],
+        // The skill digest on the session matches the served skill.
+        let session = ForgeWorkspace::open(workspace_dir).load_session().unwrap();
+        assert_eq!(
+            session.skill_sha256,
+            result["skill"]["sha256"].as_str().unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn trigger_validates_arguments_and_refuses_family_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_in(dir.path()).await;
+        let error = forge_captcha_extension(
+            &state,
+            ForgeCaptchaExtensionArgs {
+                action: ForgeAction::Trigger,
+                slug: Some("acme-widget".into()),
+                ..ForgeCaptchaExtensionArgs::default()
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("captcha_kind is required"), "{error}");
+        let error = forge_captcha_extension(&state, trigger_args("Bad Slug", "image_grid"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("kebab-case"), "{error}");
+        forge_captcha_extension(&state, trigger_args("acme-widget", "image_grid"))
+            .await
+            .expect("first trigger");
+        let error = forge_captcha_extension(&state, trigger_args("acme-widget", "slider"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("already belongs to the `image_grid` family"),
+            "{error}"
+        );
+        // Re-triggering the same family updates metadata and keeps counters.
+        let mut again = trigger_args("acme-widget", "image_grid");
+        again.version = Some("1.1.0".into());
+        again.name = Some("Acme Widget Pro".into());
+        let result = forge_captcha_extension(&state, again)
+            .await
+            .expect("retrigger");
+        assert_eq!(result["session"]["version"], "1.1.0");
+        assert_eq!(result["session"]["name"], "Acme Widget Pro");
+        assert_eq!(result["session"]["status"], "triggered");
+        // Unknown new families are accepted.
+        let mut fresh = trigger_args("brand-new", "Fancy New Puzzle");
+        fresh.include_related_skills = true;
+        let result = forge_captcha_extension(&state, fresh)
+            .await
+            .expect("new family");
+        assert_eq!(result["family"]["known"], false);
+        assert_eq!(result["family"]["family"], "fancy_new_puzzle");
+        assert_eq!(result["catalogue"]["records_covering_family"], 0);
+        assert!(result["skill"]["related"][0].get("content").is_some());
+    }
+
+    #[tokio::test]
+    async fn the_lifecycle_reaches_registration_and_rolls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_in(dir.path()).await;
+        forge_captcha_extension(&state, trigger_args("acme-widget", "image_grid"))
+            .await
+            .expect("trigger");
+        let workspace = ForgeWorkspace::open(dir.path().join("forge/acme-widget"));
+
+        // Write the AI-authored extension and validate it.
+        write_valid_extension(&workspace);
+        let mut validate_args = ForgeCaptchaExtensionArgs {
+            action: ForgeAction::Validate,
+            slug: Some("acme-widget".into()),
+            ..ForgeCaptchaExtensionArgs::default()
         };
-        validate_index(&index).expect("record validates");
-        assert_eq!(record.kind, RegistryKind::Solver);
-        assert_eq!(
-            record.priority, 44,
-            "first free slot after the built-in catalogue"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_turnstile_extension_needs_no_vision_provider() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = state_in(dir.path()).await;
-        let output = dir.path().join("ext");
-        let result = forge_captcha_extension(&state, args("turnstile", "acme-turnstile", &output))
+        let validated = forge_captcha_extension(&state, validate_args.clone())
             .await
-            .expect("forge");
-        assert_eq!(result["captcha_kind"], "turnstile");
-        assert_eq!(result["capabilities"], json!(["turnstile", "detection"]));
-        assert_eq!(result["secret_fields"], json!([]));
-        assert_eq!(result["needs_vision"], false);
-    }
+            .expect("validate");
+        assert_eq!(validated["valid"], true);
+        assert_eq!(validated["action"], "validate");
+        assert_eq!(validated["files"].as_array().unwrap().len(), 8);
 
-    #[tokio::test]
-    async fn the_auto_extension_claims_every_routed_family() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = state_in(dir.path()).await;
-        let output = dir.path().join("ext");
-        let result = forge_captcha_extension(&state, args("auto", "acme-universal", &output))
+        // Package deterministically.
+        validate_args.action = ForgeAction::Package;
+        let packaged = forge_captcha_extension(&state, validate_args.clone())
             .await
-            .expect("forge");
-        assert_eq!(result["captcha_kind"], "auto");
-        let capabilities = result["capabilities"].as_array().unwrap();
-        for expected in [
-            "image_text",
-            "numeric_text",
-            "image_grid",
-            "slider",
-            "recaptcha",
-            "hcaptcha",
-            "turnstile",
-            "detection",
-        ] {
-            assert!(
-                capabilities.iter().any(|value| value == expected),
-                "missing {expected}"
+            .expect("package");
+        assert_eq!(packaged["packaged"], true);
+        assert_eq!(packaged["format"], "zip");
+        assert_eq!(packaged["sha256"].as_str().unwrap().len(), 64);
+        let archive = workspace.root().join("dist/acme-widget-1.0.0.zip");
+        assert!(archive.is_file());
+
+        // Status before samples: blocked on policy and trials.
+        let status = forge_captcha_extension(
+            &state,
+            ForgeCaptchaExtensionArgs {
+                action: ForgeAction::Status,
+                slug: Some("acme-widget".into()),
+                ..ForgeCaptchaExtensionArgs::default()
+            },
+        )
+        .await
+        .expect("status");
+        assert_eq!(status["gates"]["validation"]["ok"], true);
+        assert_eq!(status["gates"]["policy"]["promoted"], false);
+        assert_eq!(status["gates"]["ready_to_register"], false);
+        assert!(!status["gates"]["blocking"].as_array().unwrap().is_empty());
+
+        // Record real samples for the RL corpus.
+        for index in 0..6 {
+            let mut sample_args = ForgeCaptchaExtensionArgs {
+                action: ForgeAction::Sample,
+                slug: Some("acme-widget".into()),
+                ..ForgeCaptchaExtensionArgs::default()
+            };
+            sample_args.sample = Some(ForgeSampleInput {
+                outcome: if index < 5 {
+                    "solved".into()
+                } else {
+                    "rejected".into()
+                },
+                screenshot: None,
+                url: Some("https://example.com/login".into()),
+                host: None,
+                prompt: Some("Select all widgets".into()),
+                verdict: Some(if index < 5 {
+                    "T001".into()
+                } else {
+                    "F015".into()
+                }),
+                verdict_code: None,
+                math_expression: None,
+                answer: Some("ok".into()),
+                expected_answer: None,
+                solve_ms: Some(1200 + index * 100),
+                capture_ms: Some(200),
+                verify_ms: Some(150),
+                total_ms: Some(2000),
+                attempts: Some(1),
+                retries: Some(0),
+                policy_id: None,
+                ocr_reading_id: None,
+                challenge_stage: Some("page_challenge".into()),
+                solver_path: Some("extension".into()),
+                notes: Some("live observation".into()),
+            });
+            let result = forge_captcha_extension(&state, sample_args)
+                .await
+                .expect("sample");
+            assert_eq!(result["recorded"], true);
+            assert_eq!(
+                result["sample"]["outcome"],
+                if index < 5 { "solved" } else { "rejected" }
             );
         }
-        let record: RegistryExtension = serde_json::from_value(result["record"].clone()).unwrap();
-        let index = RegistryIndex {
-            schema_version: REGISTRY_SCHEMA_VERSION,
-            generated_at: "2027-01-01T00:00:00Z".into(),
-            count: 1,
-            extensions: vec![record],
-        };
-        validate_index(&index).expect("auto record validates");
-    }
-
-    #[tokio::test]
-    async fn host_patterns_scope_the_manifest_and_record() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = state_in(dir.path()).await;
-        let output = dir.path().join("ext");
-        let mut request = args("recaptcha_v2", "acme-recaptcha", &output);
-        request.host_patterns = vec!["example.com".into()];
-        let result = forge_captcha_extension(&state, request)
-            .await
-            .expect("forge");
-        let manifest = &result["manifest"];
         assert_eq!(
-            manifest["content_scripts"][0]["matches"],
-            json!(["*://example.com/*", "*://*.example.com/*"])
+            workspace
+                .read_jsonl(&workspace.samples_path())
+                .unwrap()
+                .len(),
+            6
         );
-        let permissions = manifest["host_permissions"].as_array().unwrap();
-        assert!(permissions.iter().any(|value| value == "*://example.com/*"));
-        assert!(permissions
-            .iter()
-            .any(|value| value == "https://api.openai.com/*"));
-        assert!(permissions
-            .iter()
-            .any(|value| value == "https://www.gstatic.com/*"));
-        assert_eq!(result["record"]["host_patterns"], json!(["example.com"]));
-    }
 
-    #[tokio::test]
-    async fn selector_overrides_replace_the_family_default() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = state_in(dir.path()).await;
-        let output = dir.path().join("ext");
-        let mut request = args("image_text", "acme-text", &output);
-        request.selectors = Some(SelectorOverrides {
-            input: Some(vec!["#my-answer".into()]),
-            ..Default::default()
+        // Create a policy candidate and replay every policy.
+        let mut evaluate_args = ForgeCaptchaExtensionArgs {
+            action: ForgeAction::Evaluate,
+            slug: Some("acme-widget".into()),
+            ..ForgeCaptchaExtensionArgs::default()
+        };
+        evaluate_args.policy = Some(ForgePolicyInput {
+            id: None,
+            name: Some("extension-first".into()),
+            description: Some(
+                "trusts the extension verdict without requiring an OCR reading".into(),
+            ),
+            params: Some(json!({"ocr": {"require_reading": false}})),
+            parent: None,
         });
-        forge_captcha_extension(&state, request)
+        let evaluated = forge_captcha_extension(&state, evaluate_args)
             .await
-            .expect("forge");
-        let background = std::fs::read_to_string(output.join("src/background.js")).unwrap();
-        assert!(background.contains("#my-answer"));
-    }
+            .expect("evaluate");
+        assert_eq!(evaluated["action"], "evaluate");
+        assert_eq!(evaluated["policy"]["id"], "policy-0001");
+        assert_eq!(evaluated["policy"]["status"], "canary");
+        assert_eq!(evaluated["replay"]["samples"], 6);
+        assert!(workspace.replay_path().is_file());
+        assert_eq!(evaluated["promoted"], Value::Null);
 
-    #[tokio::test]
-    async fn invalid_arguments_are_rejected() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = state_in(dir.path()).await;
-        let output = dir.path().join("ext");
-        for (kind, slug) in [
-            ("banana", "ok-slug"),
-            ("audio", "ok-slug"),
-            ("image_grid", "Bad_Slug"),
-            ("image_grid", "raptor-recaptcha"),
-        ] {
-            let outcome = forge_captcha_extension(&state, args(kind, slug, &output)).await;
-            assert!(outcome.is_err(), "{kind}/{slug} should be rejected");
-        }
-        let mut bad_host = args("image_grid", "ok-slug", &output);
-        bad_host.host_patterns = vec!["https://example.com/path".into()];
-        assert!(forge_captcha_extension(&state, bad_host).await.is_err());
-        let mut bad_priority = args("image_grid", "ok-slug", &output);
-        bad_priority.priority = Some(10);
-        assert!(forge_captcha_extension(&state, bad_priority).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn the_record_merges_into_a_registry_index_and_validates() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = state_in(dir.path()).await;
-        let output = dir.path().join("ext");
-        let index_path = dir.path().join("index.json");
-        let seed = RegistryIndex {
-            schema_version: REGISTRY_SCHEMA_VERSION,
-            generated_at: "2027-01-01T00:00:00Z".into(),
-            count: 1,
-            extensions: vec![RegistryExtension {
-                slug: "seed".into(),
-                name: "Seed".into(),
-                version: "1.0.0".into(),
-                kind: RegistryKind::Solver,
-                source: RegistrySource::Local {
-                    path: "/opt/seed".into(),
-                },
-                capabilities: vec!["detection".into()],
-                priority: 50,
-                host_patterns: Vec::new(),
-                secret_fields: Vec::new(),
-                bundle_patches: Vec::new(),
-                notes: "seed".into(),
-                maintainer: None,
-                min_uc_version: None,
-            }],
+        // Registration is refused before the trials are proven.
+        let repo = dir.path().join("uc-solver-registry");
+        std::fs::create_dir_all(repo.join("registry/extensions")).unwrap();
+        std::fs::write(
+            repo.join("README.md"),
+            format!(
+                "# Registry\n\n{}\nold\n{}\n",
+                registry::RECORDS_START,
+                registry::RECORDS_END
+            ),
+        )
+        .unwrap();
+        let mut register_args = ForgeCaptchaExtensionArgs {
+            action: ForgeAction::Register,
+            slug: Some("acme-widget".into()),
+            registry_dir: Some(repo.display().to_string()),
+            ..ForgeCaptchaExtensionArgs::default()
         };
-        std::fs::write(&index_path, serde_json::to_string_pretty(&seed).unwrap()).unwrap();
-        let mut request = args("slider", "acme-slider", &output);
-        request.registry_index = Some(index_path.display().to_string());
-        let result = forge_captcha_extension(&state, request)
+        let refused = forge_captcha_extension(&state, register_args.clone())
             .await
-            .expect("forge");
-        assert_eq!(result["registry"]["merged"], true);
-        assert_eq!(result["registry"]["count"], 2);
-        let merged: RegistryIndex =
-            serde_json::from_str(&std::fs::read_to_string(&index_path).unwrap()).unwrap();
-        assert_eq!(merged.count, 2);
-        assert_eq!(merged.extensions[1].slug, "acme-slider");
-        assert_eq!(
-            merged.extensions[1].priority, 54,
-            "after the seed priority 50"
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("no policy is promoted"), "{refused}");
+
+        // Record ten live trials for the default policy: 8 solved, 2 rejected.
+        for index in 0..10 {
+            let mut trial_args = ForgeCaptchaExtensionArgs {
+                action: ForgeAction::Trial,
+                slug: Some("acme-widget".into()),
+                ..ForgeCaptchaExtensionArgs::default()
+            };
+            trial_args.trial = Some(ForgeTrialInput {
+                success: index < 8,
+                verdict: Some(if index < 8 {
+                    "T001".into()
+                } else {
+                    "F015".into()
+                }),
+                verdict_code: None,
+                solve_ms: Some(1400 + index * 50),
+                total_ms: Some(2100),
+                screenshot: None,
+                ocr_text: None,
+                policy_id: Some("policy-0001".into()),
+                url: Some("https://example.com/login".into()),
+                attempt: Some(1),
+                notes: None,
+            });
+            let result = forge_captcha_extension(&state, trial_args)
+                .await
+                .expect("trial");
+            assert_eq!(result["action"], "trial");
+            assert_eq!(result["recorded"], true);
+        }
+        let session = workspace.load_session().unwrap();
+        assert_eq!(session.promoted_policy.as_deref(), Some("policy-0001"));
+        assert_eq!(session.trials, 10);
+        let gate = trial_gate(
+            &load_trials(&workspace).unwrap(),
+            "1.0.0",
+            Some("policy-0001"),
         );
-        validate_index(&merged).expect("merged index validates");
+        assert_eq!(gate["gate"]["proven"], true);
+        assert_eq!(gate["success_rate"], 0.8);
+
+        // Registration now succeeds and writes the catalogue files.
+        register_args.priority = None;
+        let registered = forge_captcha_extension(&state, register_args.clone())
+            .await
+            .expect("register");
+        assert_eq!(registered["registered"], true);
+        assert_eq!(registered["action"], "register");
+        assert_eq!(registered["registry"]["kind"], "repo");
+        assert_eq!(registered["registry"]["count"], 1);
+        assert_eq!(registered["registry"]["readme_updated"], true);
+        assert_eq!(registered["record"]["priority"], 44);
+        assert_eq!(registered["record"]["slug"], "acme-widget");
+        assert_eq!(registered["record"]["source"]["type"], "local");
+        assert_eq!(registered["policy_id"], "policy-0001");
+        assert!(repo.join("registry/extensions/acme-widget.json").is_file());
+        assert!(repo.join("registry/index.json").is_file());
+        let readme = std::fs::read_to_string(repo.join("README.md")).unwrap();
+        assert!(
+            readme.contains("| `acme-widget` | Acme Widget | `1.0.0` | solver | 44 |"),
+            "{readme}"
+        );
+        assert!(readme.contains("One record: one `local`."), "{readme}");
+        assert!(workspace.record_path().is_file());
+        let history: Value =
+            serde_json::from_str(&std::fs::read_to_string(workspace.registration_path()).unwrap())
+                .unwrap();
+        assert_eq!(history["events"][0]["event"], "register");
+
+        // Status now reports every gate passed.
+        let status = forge_captcha_extension(
+            &state,
+            ForgeCaptchaExtensionArgs {
+                action: ForgeAction::Status,
+                slug: Some("acme-widget".into()),
+                ..ForgeCaptchaExtensionArgs::default()
+            },
+        )
+        .await
+        .expect("status");
+        assert_eq!(status["gates"]["ready_to_register"], true);
+        assert_eq!(status["summary"]["status"], "registered");
+        assert_eq!(status["knowledge"]["samples"], 6);
+
+        // Rollback removes the record and refreshes index and README.
+        let rolled = forge_captcha_extension(
+            &state,
+            ForgeCaptchaExtensionArgs {
+                action: ForgeAction::Rollback,
+                slug: Some("acme-widget".into()),
+                reason: Some("test rollback".into()),
+                ..ForgeCaptchaExtensionArgs::default()
+            },
+        )
+        .await
+        .expect("rollback");
+        assert_eq!(rolled["rolled_back"], true);
+        assert_eq!(rolled["action"], "rollback");
+        assert_eq!(rolled["registry"]["count"], 0);
+        assert!(!repo.join("registry/extensions/acme-widget.json").exists());
+        let readme = std::fs::read_to_string(repo.join("README.md")).unwrap();
+        assert!(!readme.contains("acme-widget"), "{readme}");
+        assert!(readme.contains("Zero records:"), "{readme}");
+        let session = workspace.load_session().unwrap();
+        assert_eq!(session.status, "rolled_back");
+        assert_eq!(session.events.len(), 2);
+        assert_eq!(session.events[1]["event"], "rollback");
     }
 
     #[tokio::test]
-    async fn a_foreign_output_directory_is_not_overwritten() {
+    async fn actions_require_an_existing_session_and_their_payloads() {
         let dir = tempfile::tempdir().unwrap();
         let state = state_in(dir.path()).await;
-        let output = dir.path().join("ext");
-        std::fs::create_dir_all(&output).unwrap();
-        std::fs::write(output.join("precious.txt"), "keep me").unwrap();
-        let outcome =
-            forge_captcha_extension(&state, args("image_grid", "acme-grid", &output)).await;
-        assert!(outcome.is_err());
-        assert_eq!(
-            std::fs::read_to_string(output.join("precious.txt")).unwrap(),
-            "keep me"
-        );
+        let error = forge_captcha_extension(
+            &state,
+            ForgeCaptchaExtensionArgs {
+                action: ForgeAction::Status,
+                ..ForgeCaptchaExtensionArgs::default()
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("no forge session exists"), "{error}");
+        forge_captcha_extension(&state, trigger_args("acme-widget", "slider"))
+            .await
+            .expect("trigger");
+        let error = forge_captcha_extension(
+            &state,
+            ForgeCaptchaExtensionArgs {
+                action: ForgeAction::Sample,
+                slug: Some("acme-widget".into()),
+                ..ForgeCaptchaExtensionArgs::default()
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("sample is required"), "{error}");
+        let error = forge_captcha_extension(
+            &state,
+            ForgeCaptchaExtensionArgs {
+                action: ForgeAction::Trial,
+                slug: Some("acme-widget".into()),
+                ..ForgeCaptchaExtensionArgs::default()
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("trial is required"), "{error}");
+        // With a single session, slug may be omitted.
+        let status = forge_captcha_extension(
+            &state,
+            ForgeCaptchaExtensionArgs {
+                action: ForgeAction::Status,
+                ..ForgeCaptchaExtensionArgs::default()
+            },
+        )
+        .await
+        .expect("status by discovery");
+        assert_eq!(status["session"]["slug"], "acme-widget");
+        assert_eq!(status["gates"]["validation"]["ok"], false);
+        // Validation of the missing extension reports the directory.
+        let validated = forge_captcha_extension(
+            &state,
+            ForgeCaptchaExtensionArgs {
+                action: ForgeAction::Validate,
+                slug: Some("acme-widget".into()),
+                ..ForgeCaptchaExtensionArgs::default()
+            },
+        )
+        .await
+        .expect("validate");
+        assert_eq!(validated["valid"], false);
+        assert!(validated["problems"][0]
+            .as_str()
+            .unwrap()
+            .contains("holds no files"));
     }
 
     #[tokio::test]
-    async fn re_forging_the_same_directory_is_allowed() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = state_in(dir.path()).await;
-        let output = dir.path().join("ext");
-        forge_captcha_extension(&state, args("image_grid", "acme-grid", &output))
-            .await
-            .expect("first forge");
-        let mut second = args("image_text", "acme-grid", &output);
-        second.version = Some("1.1.0".into());
-        let result = forge_captcha_extension(&state, second)
-            .await
-            .expect("second forge");
-        assert_eq!(result["captcha_kind"], "text_image");
-        assert!(output.join("dist/acme-grid-1.1.0.zip").is_file());
+    async fn the_default_action_is_trigger_and_the_schema_advertises_it() {
+        let args: ForgeCaptchaExtensionArgs = serde_json::from_value(json!({
+            "slug": "acme-widget",
+            "captcha_kind": "image_grid"
+        }))
+        .expect("defaults");
+        assert_eq!(args.action, ForgeAction::Trigger);
+        assert!(args.capture_on_trigger);
+        let schema = schemars::schema_for!(ForgeCaptchaExtensionArgs);
+        let schema = serde_json::to_value(&schema).unwrap();
+        let action = &schema["properties"]["action"];
+        let rendered = action.to_string();
+        assert!(
+            rendered.contains("ForgeAction") || rendered.contains("trigger"),
+            "{rendered}"
+        );
+        let definition = &schema["$defs"]["ForgeAction"];
+        let definition_rendered = definition.to_string();
+        for name in [
+            "trigger", "status", "capture", "ocr", "sample", "evaluate", "trial", "validate",
+            "package", "register", "rollback",
+        ] {
+            assert!(
+                definition_rendered.contains(name),
+                "action enum is missing {name}: {definition_rendered}"
+            );
+        }
+        let consts: Vec<&str> = definition["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|variant| variant["const"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            consts,
+            vec![
+                "trigger", "status", "capture", "ocr", "sample", "evaluate", "trial", "validate",
+                "package", "register", "rollback"
+            ]
+        );
+        assert!(action["description"].as_str().unwrap().contains("trigger"));
+        // The trigger auto-capture default is advertised on the field itself.
+        assert_eq!(schema["properties"]["capture_on_trigger"]["default"], true);
     }
 }
