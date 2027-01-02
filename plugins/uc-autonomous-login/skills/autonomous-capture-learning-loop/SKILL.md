@@ -52,7 +52,7 @@ unredacted credentials.
 
 | Tool | Learning-loop role |
 | :--- | :--- |
-| `mcp_uc_capture_page_evidence` | Primary structured capture: login-form/live selectors, anti-bot verdict, HTML/innerHTML/outerHTML/lengths/hash/truncation, text/lengths/truncation, forms, meta, links, scripts, frames, storage keys/sizes, cookie names, DOM summary, resource hosts, post-login verdict. Always set `include_snapshot: true`, `include_html: true`, `include_text: true`, `include_har: true`, `include_api: true`, and `include_openapi: true`. |
+| `mcp_uc_capture_page_evidence` | Primary structured capture: login-form/live selectors, anti-bot verdict with `challenge_stage` and `blocked_page`, HTML/innerHTML/outerHTML/lengths/hash/truncation, text/lengths/truncation, forms, meta, links, scripts, frames, storage keys/sizes, cookie names, DOM summary, resource hosts, post-login verdict. Always set `include_snapshot: true`, `include_html: true`, `include_text: true`, `include_har: true`, `include_api: true`, and `include_openapi: true`. |
 | `mcp_uc_capture_network` | Capture redacted HAR 1.2, API/OpenAPI/GraphQL/WebSocket/SSE artifacts for corpus samples and canary states; persist with `output_dir` and record `network_summary`/`body_capture`. |
 | `mcp_uc_screenshot` | Visual corpus for layout/challenge/objective states. |
 | `mcp_uc_export_telemetry` | Timing, tool-call records, solver statistics. |

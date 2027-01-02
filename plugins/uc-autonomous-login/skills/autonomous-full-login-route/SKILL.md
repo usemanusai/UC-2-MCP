@@ -354,7 +354,11 @@ target must have its own canary proof or explicit classified outcome.
 
 - Write a structured route report per target: target, route version, runtime
   profile, attempts, outcome, failure class, evidence paths, telemetry path,
-  duration, delivery status.
+  duration, delivery status, `challenge_stage` handling, strict selector
+  verification (`requested_selector`, resolved selector, `fallback`/`tier`),
+  `blocked_page`/`blocked_text` signals, official-domain/redirect chain,
+  multi-signal post-login verification and `failure_text` markers, solver
+  submit ownership, and OCR attempts/reloads/`retry_text` markers.
 - Deliver complete success evidence bundles and final-failure alerts through
   the selected channel adapter according to the configured destination policy;
   verify landing and pin state when supported; block forbidden destinations.

@@ -242,6 +242,14 @@ Return an objective report:
   "status": "reached|not_reached|blocked",
   "path_taken": ["..."],
   "predicate_result": {"matched": true, "signals": []},
+  "verification": {
+    "official_domain": "example.com",
+    "final_url": "https://example.com/dashboard",
+    "redirect_chain": [],
+    "signals": [],
+    "failure_markers": [],
+    "challenge_stage": "clear"
+  },
   "extracted": {},
   "evidence": {
     "landing_bundle": {

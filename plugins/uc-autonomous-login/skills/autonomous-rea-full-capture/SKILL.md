@@ -241,7 +241,8 @@ The exported bundle must contain:
   text, forms, meta, links, scripts, frames, storage keys/sizes, cookie names,
   DOM summary, resource hosts, and post-login verdict;
 - `selectors/` directory with login-form captures and live selector maps;
-- `anti_bot/` directory with passive anti-bot verdicts;
+- `anti_bot/` directory with passive anti-bot verdicts, `challenge_stage`,
+  `blocked_page` diagnostics, and challenge-resolution results;
 - `har/` directory with complete redacted HAR 1.2 archives from
   `mcp_uc_capture_network` / `output_dir`;
 - `api/` directory with API/OpenAPI/GraphQL/WebSocket/SSE artifacts from
