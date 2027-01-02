@@ -146,7 +146,7 @@ must not count as a polling streak:
 ```text
 ARTEX_ANTIPOLL_READ_TOOLS=mcp__uc__mcp_uc_browser_stealth,mcp__uc__mcp_uc_locate_element,mcp__uc__mcp_uc_list_sessions,mcp__uc__mcp_uc_list_solvers
 ARTEX_ANTIPOLL_WAIT_TOOLS=mcp__uc__mcp_uc_resolve_challenge
-ARTEX_ANTIPOLL_MUTATE_TOOLS=mcp__uc__mcp_uc_interact_human,mcp__uc__mcp_uc_navigate,mcp__uc__mcp_uc_browser_launch
+ARTEX_ANTIPOLL_MUTATE_TOOLS=mcp__uc__mcp_uc_interact_human,mcp__uc__mcp_uc_navigate,mcp__uc__mcp_uc_browser_launch,mcp__uc__mcp_uc_autonomous_captcha_extension_forge
 ```
 
 The values must be the **qualified** names. ARTEX matches these lists with
@@ -157,7 +157,7 @@ The values must be the **qualified** names. ARTEX matches these lists with
 
 | Constraint | Consequence |
 | :--- | :--- |
-| `ReadonlyRootfs: true` | The server writes only to `/workspace`. The image sets `UC_MCP_PROFILE_ROOT=/workspace/.uc-mcp/profiles` and `UC_MCP_TELEMETRY_DB=/workspace/.uc-mcp/telemetry.sqlite` for that reason. |
+| `ReadonlyRootfs: true` | The server writes only to `/workspace`. The image sets `UC_MCP_PROFILE_ROOT=/workspace/.uc-mcp/profiles` and `UC_MCP_TELEMETRY_DB=/workspace/.uc-mcp/telemetry.sqlite` for that reason, and the forge workspaces default to `/workspace/.uc-mcp/uc-mcp-forge` (`UC_MCP_FORGE_ROOT`). Registration writes only where `registry_dir` or `registry_index` points. |
 | `/home/exec` is a 128 MB tmpfs | Too small for a Chrome profile, which is why the profile root is not left at its default under `$HOME`. |
 | `/home/exec` is owned by root | The image runs as uid 10001, so it cannot create `$HOME/.local` or Chrome's crash database there. Chrome then aborts with `chrome_crashpad_handler: --database is required` and the launch surfaces only as a DevTools port timeout. The server probes `$HOME` at startup and, when it is not writable, points `HOME` at `<profile root>/home` and logs a warning. Mount the tmpfs with `uid=10001,gid=10001` to avoid the fallback. |
 | `/tmp` is a 128 MB tmpfs, `noexec` | `--disable-dev-shm-usage` is already passed, so Chrome uses `/tmp` instead of `/dev/shm`. Keep one or two sessions per container. |
@@ -266,20 +266,58 @@ host added while the task is running may still be denied for the first few
 seconds. A registry that cannot be reached is reported in the answer and the
 built-in catalogue is used instead.
 
-An uncovered family is turned into a solver extension with
-`mcp_uc_autonomous_captcha_extension_forge`: `captcha_kind` names the puzzle
-kind (or `auto` for the general extension that claims every routed family) and
-`slug` names the folder and archive; the tool writes a complete Manifest V3
-package (`manifest.json`, `src/solver.js`, `src/content.js`,
-`src/background.js`, the popup, PNG icons and README), zips it under
-`dist/<slug>-<version>.zip` with the SHA-256 pinned in the result and
-`record.json`, and validates that registry record with the registry's own rules
-at the next free priority slot. Pass `registry_index` to merge the record into
-an `index.json`; `mcp_uc_list_solvers` then reports the family as covered.
+An uncovered family is developed into a solver extension with
+`mcp_uc_autonomous_captcha_extension_forge`, the trigger for the
+`autonomous-captcha-extension-forge` skill. Inside an ARTEX task the worker
+calls `action: "trigger"` (default) with `captcha_kind` (a puzzle kind, `auto`,
+or the name of a new family) and a kebab-case `slug`; the tool serves the
+SKILL.md plus the related `autonomous-reinforcement-learning`,
+`autonomous-rea-full-capture` and `autonomous-challenge-forge` skills, creates
+the workspace under `UC_MCP_FORGE_ROOT` (default
+`/workspace/.uc-mcp/uc-mcp-forge` in the image, since the profile root is
+`/workspace/.uc-mcp/profiles`), and reports which catalogue records already
+claim the family. The worker AI writes the Manifest V3 extension itself in
+`<workspace>/extension/` from real data the tool records:
+
+- `action: "capture"` on the live headful Chrome session records REA page
+  evidence (snapshot, HAR 1.2, API inventory, OpenAPI 3.1) and a real
+  screenshot under `evidence/`;
+- `action: "ocr"` runs the existing local OCR tier with its shipped 11-judge
+  panel (plus the 8-judge confirming panel) and records votes, share,
+  agreement, score and the candidate shortlist under `ocr/readings.jsonl`;
+- `action: "sample"` records real observations into the RL corpus
+  (`knowledge/samples.jsonl`, `knowledge/visuals.json`): outcome, verdict
+  class, timing, arithmetic check, reward, visual-signature cluster and the
+  linked OCR reading;
+- `action: "evaluate"` replays policy candidates over the real samples with the
+  offline gate and writes `knowledge/replay.json`;
+- `action: "trial"` records live canary trials and promotes a policy only when
+  its offline gate passed and its trials for the current version are proven
+  (at least 10 trials at 80% or better, ~8/10);
+- `action: "validate"` checks the AI-written extension (Manifest V3, referenced
+  files, real PNG icons, no remote code or embedded credentials) and
+  `action: "package"` writes a deterministic
+  `dist/<slug>-<version>.zip` with a pinned SHA-256;
+- `action: "register"` admits the proven extension into the existing Google
+  Chrome Extensions catalogue (`usemanusai/uc-solver-registry`) only after
+  validation, a promoted policy and proven trials. `registry_dir` points at a
+  `uc-solver-registry` checkout and the forge writes
+  `registry/extensions/<slug>.json`, rebuilds `registry/index.json` and
+  refreshes the README records table exactly like `npm run build`;
+  `registry_index` merges a local `index.json`. `action: "rollback"` removes a
+  registered record.
+
 Recognition families use the operator's BYOK vision provider set in the
 extension popup - the forge never writes an API key - and the generated folder
 loads through `mcp_uc_browser_launch`'s `extension_dirs` or
-`mcp_uc_seed_session`'s `solver_slugs`.
+`mcp_uc_seed_session`'s `solver_slugs`. The container's read-only rootfs means
+the forge writes only under the task's writable `/workspace`; to register, mount
+a `uc-solver-registry` checkout (or copy `record.json` and the record out) and
+open the catalogue pull request, then run `npm run validate`,
+`npm run build:check` and `npm test` there. A record registered while the
+server is running appears in `mcp_uc_list_solvers` after the server restarts
+with the rebuilt `index.json` (`UC_SOLVER_REGISTRY`), because the registry is
+merged once per process.
 
 The CAPTCHA widgets themselves load from their own origins, which need the same
 treatment when a task is scoped to one site:

@@ -267,7 +267,7 @@ impl UcMcpServer {
 
     #[tool(
         name = "mcp_uc_autonomous_captcha_extension_forge",
-        description = "The autonomous-captcha-extension-forge capability: develops a complete Manifest V3 Google Chrome extension solver for an uncovered CAPTCHA family. Give it the family (captcha_kind: a uc-captcha kind such as image_grid, image_text, numeric, slider, rotate, image_point, recaptcha_v2, hcaptcha or turnstile, or `auto` for the general extension that covers every routed family), a kebab-case slug, optional host patterns and selector overrides; it generates the manifest, the solver engine, the content script, the background service worker, the popup, valid PNG icons and the README, zips the package with a pinned sha256, writes a uc-solver-registry record validated with the registry's own rules (priority taken from the next free rotation slot) and can merge that record into a registry index.json. Recognition steps use the operator's BYOK vision provider, set in the extension popup; the forge never writes an API key."
+        description = "Trigger and laboratory for the autonomous-captcha-extension-forge skill: the AI that discovered an uncovered CAPTCHA family develops the Manifest V3 Chrome extension itself. action \"trigger\" (default) serves the SKILL.md with the related autonomous-reinforcement-learning, autonomous-rea-full-capture and autonomous-challenge-forge skills, opens a workspace and reports catalogue coverage; \"capture\" records live REA page evidence (snapshot, HAR, API, OpenAPI, headful screenshots) from the Chrome session; \"ocr\" runs the existing local OCR tier with its 11-judge panel and records votes/share/agreement/candidates; \"sample\" records real observations into the RL corpus (outcome, verdict class, timing, arithmetic check, reward, visual-signature cluster, OCR link); \"evaluate\" replays policy candidates over the real samples; \"trial\" records live canary trials and promotes a policy only when its offline gate passed and its trials are proven (~8/10); \"validate\" checks the AI-written extension (Manifest V3, real PNG icons, referenced files, no remote code or embedded credentials); \"package\" builds a deterministic zip with a pinned sha256; \"register\" admits the proven extension into the uc-solver-registry Google Chrome Extensions catalogue (registry_dir writes registry/extensions/<slug>.json and rebuilds index.json and the README table; registry_index merges a local index.json) only after validation, a promoted policy and proven trials; \"rollback\" removes a registered record; \"status\" reports every gate."
     )]
     async fn autonomous_captcha_extension_forge(
         &self,
@@ -421,6 +421,7 @@ mod tests {
             egress_proxy: None,
             telemetry_db: dir.path().join("telemetry.sqlite"),
             profile_root: dir.path().join("profiles"),
+            forge_root: dir.path().join("forge"),
             chrome_binary: None,
             max_sessions: 2,
             tool_timeout: std::time::Duration::from_secs(30),
@@ -443,6 +444,7 @@ mod tests {
             egress_proxy: None,
             telemetry_db: dir.path().join("telemetry.sqlite"),
             profile_root: dir.path().join("profiles"),
+            forge_root: dir.path().join("forge"),
             chrome_binary: None,
             max_sessions: 2,
             tool_timeout: std::time::Duration::from_millis(10),

@@ -202,18 +202,53 @@ function check(name, condition, detail) {
   const forgeSchema = tools.find(
     (tool) => tool.name === "mcp_uc_autonomous_captcha_extension_forge"
   ).inputSchema;
-  check(
-    "forge schema requires captcha_kind and slug",
-    Array.isArray(forgeSchema.required) &&
-      forgeSchema.required.includes("captcha_kind") &&
-      forgeSchema.required.includes("slug"),
-    JSON.stringify(forgeSchema.required)
+  const forgeActionDefinition =
+    (forgeSchema.$defs && forgeSchema.$defs.ForgeAction) || forgeSchema.properties.action;
+  const forgeActionValues = (forgeActionDefinition.oneOf || forgeActionDefinition.enum || []).map(
+    (variant) => variant.const || variant
   );
   check(
-    "forge schema packages and auto-solves by default",
-    forgeSchema.properties.package && forgeSchema.properties.package.default === true &&
-      forgeSchema.properties.auto_solve && forgeSchema.properties.auto_solve.default === true,
-    JSON.stringify([forgeSchema.properties.package, forgeSchema.properties.auto_solve])
+    "forge schema exposes every lifecycle action",
+    [
+      "trigger",
+      "status",
+      "capture",
+      "ocr",
+      "sample",
+      "evaluate",
+      "trial",
+      "validate",
+      "package",
+      "register",
+      "rollback",
+    ].every((name) => forgeActionValues.includes(name)),
+    JSON.stringify(forgeActionValues)
+  );
+  check(
+    "forge schema is trigger-driven with no required fields",
+    (!Array.isArray(forgeSchema.required) || forgeSchema.required.length === 0) &&
+      Boolean(forgeSchema.properties.action) &&
+      forgeSchema.properties.capture_on_trigger &&
+      forgeSchema.properties.capture_on_trigger.default === true,
+    JSON.stringify([forgeSchema.required, forgeSchema.properties.capture_on_trigger])
+  );
+  check(
+    "forge schema accepts capture, OCR, RL, trial and registry inputs",
+    [
+      "slug",
+      "captcha_kind",
+      "session_id",
+      "target_url",
+      "images",
+      "previous_answers",
+      "sample",
+      "policy",
+      "trial",
+      "registry_dir",
+      "registry_index",
+      "artifact_url",
+    ].every((name) => Boolean(forgeSchema.properties[name])),
+    Object.keys(forgeSchema.properties).join(",")
   );
 
   const evidenceSchema = tools.find(

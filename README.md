@@ -28,6 +28,7 @@ Real Chrome, human-shaped input, patched fingerprints, and a challenge resolver 
 - **Challenges with a paper trail.** In-browser solving, a local CPU OCR tier for text CAPTCHAs, eight Chrome Web Store resolvers - including the Raptor reCAPTCHA and NoneCap hCaptcha solvers that click image-grid tiles - plus the local `inpainting-slider` solver for Aliyun sliders (the REA capture suite is loaded for locator capture, not CAPTCHA solving), a Claude proxy bridge health probe, then provider APIs - each path reports its own outcome, and the outcome is read back from the page rather than taken from the solver's word.
 - **Egress control.** Proxy rotation, residential ASN validation, and a per-task recording proxy.
 - **Evidence.** PNG screenshots, a SQLite tool-call ledger exportable as JSON or CSV, and native CDP network capture that produces redacted HAR 1.2, an API endpoint inventory with inferred schemas, and OpenAPI 3.1 from the launch document through XHR/fetch, WebSockets, and server-sent events.
+- **An extension forge that is a trigger, not a template.** For an uncovered CAPTCHA family the `autonomous-captcha-extension-forge` skill is served to the discovering AI, which captures live REA evidence, reads the existing local OCR tier's 11-judge panel, writes the Manifest V3 extension itself, learns from real samples (visual screenshot clusters, timing, arithmetic, logic), and is admitted to the `uc-solver-registry` Google Chrome Extensions catalogue only after a promoted policy's live trials are proven (~8/10).
 - **No reimplementation.** Every tool delegates to an existing [UC-2](https://github.com/usemanusai/UC-2) crate and adds only the MCP surface: typed JSON schemas, session lifetime, and telemetry.
 
 ---
@@ -124,14 +125,17 @@ The lab, with the target pages these clips run against:
 | `mcp_uc_screenshot` | Captures a PNG inline or to disk for evidence binding; `full_page` captures the full scrollable page. Parameters: `output_path`, `full_page` (default `false`). |
 | `mcp_uc_browser_close` | Terminates one session or all of them. |
 | `mcp_uc_list_sessions` | Lists live sessions, ports, profiles, and call counts; `include_config` (default `false`) adds the resolved Chrome binary, profile root, telemetry database, egress proxy, settings path, and tool timeout. |
-| `mcp_uc_autonomous_captcha_extension_forge` | The autonomous-captcha-extension-forge capability: develops a complete Manifest V3 Google Chrome extension solver for an uncovered CAPTCHA family. Give it the family (`captcha_kind`: a uc-captcha kind such as `image_grid`, `image_text`, `numeric`, `slider`, `rotate`, `image_point`, `recaptcha_v2`, `hcaptcha` or `turnstile`, or `auto` for the general extension that covers every routed family), a kebab-case `slug`, optional host patterns and selector overrides; it generates the manifest, the solver engine, the content script, the background service worker, the popup, valid PNG icons and the README, zips the package with a pinned sha256, writes a uc-solver-registry record validated with the registry's own rules (priority taken from the next free rotation slot) and can merge that record into a registry `index.json`. Recognition steps use the operator's BYOK vision provider, set in the extension popup; the forge never writes an API key. Parameters: `captcha_kind` (required), `slug` (required), `name`, `version` (default `1.0.0`), `description`, `host_patterns`, `priority`, `output_dir`, `package` (default `true`), `secret_fields`, `auto_solve` (default `true`), `max_rounds` (default `10`), `vision_provider`, `vision_model`, `vision_base_url`, `selectors`, `registry_index`. |
+| `mcp_uc_autonomous_captcha_extension_forge` | Trigger and laboratory for the autonomous-captcha-extension-forge skill: the AI that discovered an uncovered CAPTCHA family writes the Manifest V3 extension itself. `action` (default `trigger`) serves the SKILL.md with the related `autonomous-reinforcement-learning`, `autonomous-rea-full-capture` and `autonomous-challenge-forge` skills, opens a workspace (`UC_MCP_FORGE_ROOT` or `workspace_dir`) and reports catalogue coverage, the next priority preview and the registration gates. `capture` records live REA page evidence (snapshot, HAR, API, OpenAPI, headful screenshot) from the Chrome session; `ocr` runs the existing local OCR tier with its shipped 11-judge panel and records votes, share, agreement, score and candidates; `sample` records real observations into the RL corpus (outcome, verdict class, timing, arithmetic check, reward, visual-signature cluster, OCR link); `evaluate` replays policy candidates over the real samples; `trial` records live canary trials and promotes a policy only when its offline gate passed and its trials are proven (~8/10); `validate` checks the AI-written extension (Manifest V3, real PNG icons, referenced files, no remote code or embedded credentials); `package` builds a deterministic zip with a pinned sha256; `register` admits the proven extension into the uc-solver-registry Google Chrome Extensions catalogue (`registry_dir` writes `registry/extensions/<slug>.json`, rebuilds `registry/index.json` and refreshes the README records table; `registry_index` merges a local `index.json`) only after validation, a promoted policy and proven trials; `rollback` removes a registered record; `status` reports every gate. Parameters: `action`, `slug`, `captcha_kind`, `name`, `version`, `description`, `host_patterns`, `capabilities`, `secret_fields`, `priority`, `workspace_dir`, `session_id`, `target_url`, `full_page`, `images`, `previous_answers`, `skills_dir`, `include_related_skills`, `capture_on_trigger` (default `true`), `sample`, `policy`, `trial`, `registry_index`, `registry_dir`, `artifact_url`, `notes`, `reason`. |
 
 Every tool delegates to an existing UC-2 crate and adds only the MCP surface:
 typed JSON schemas, session lifetime, and telemetry. No browser logic, selector
-corpus, or interaction model is reimplemented here. The extension forge is the
-one tool that writes new solver code: it reads the catalogue and validates its
-record through `uc-env`'s registry rules, and emits a self-contained extension
-whose recognition steps call the operator's own vision provider.
+corpus, or interaction model is reimplemented here. The extension forge is a
+trigger and a laboratory, not a template generator: it serves the
+`autonomous-captcha-extension-forge` SKILL.md to the AI that discovered the
+family, records live REA evidence, local OCR judge readings and the
+reinforcement-learning corpus, validates and packages the extension the AI
+wrote, and admits it to the catalogue through `uc-env`'s registry rules only
+when the live trial gate is proven.
 
 ## Solver extensions
 
@@ -180,16 +184,34 @@ request there. `UC_SOLVER_REGISTRY` names the index (an HTTPS URL or a path) and
 reached is reported in the answer under `registry.error` and the built-in
 catalogue is used - a network failure never fails the call.
 
-An uncovered family can be turned into a solver extension with
-`mcp_uc_autonomous_captcha_extension_forge`: give it `captcha_kind` (a puzzle
-kind or `auto`) and a kebab-case `slug` and it writes a complete Manifest V3
-package - `manifest.json`, the solver engine, content script, background
-service worker, popup, PNG icons and README - zips it under
-`dist/<slug>-<version>.zip` with the SHA-256 pinned in the result and record,
-and emits a `record.json` validated with the registry's own rules at the next
-free priority slot; pass `registry_index` to merge it into an `index.json`.
-Recognition families use the operator's BYOK vision provider configured in the
-extension popup - the forge never writes an API key.
+An uncovered family is developed into a solver extension with
+`mcp_uc_autonomous_captcha_extension_forge`, the trigger for the
+`autonomous-captcha-extension-forge` skill. `action: "trigger"` (default) with
+`captcha_kind` (a puzzle kind, `auto`, or the name of a new family) and a
+kebab-case `slug` serves the SKILL.md to the AI that discovered the family,
+creates the workspace and reports which catalogue records already claim the
+capability. The AI writes the Manifest V3 extension itself in `extension/`,
+guided by live REA capture (`action: "capture"`: snapshot, HAR, API, OpenAPI
+and headful screenshots), the existing local OCR tier with its shipped 11-judge
+panel (`action: "ocr"`), and the reinforcement-learning knowledge base
+(`action: "sample"` records real observations with timing, arithmetic checks,
+visual-signature clusters over every screenshot and linked OCR readings;
+`action: "evaluate"` replays policy candidates; `action: "trial"` records live
+canary trials and promotes a policy only when its offline gate passed and its
+trials are proven, at least 10 trials at 80% or better, ~8/10).
+`action: "validate"` checks the extension against the Manifest V3 and
+catalogue rules, `action: "package"` writes a deterministic
+`dist/<slug>-<version>.zip` with a pinned SHA-256, and `action: "register"`
+admits the proven extension into the existing Google Chrome Extensions
+catalogue (`uc-solver-registry`) only when validation passes, a policy is
+promoted and the trial gate is proven. Registration takes `registry_dir` (a
+`uc-solver-registry` checkout: the forge writes `registry/extensions/<slug>.json`,
+rebuilds `registry/index.json` and refreshes the README records table exactly
+like `npm run build`) or `registry_index` (a local `index.json` to merge into),
+and `rollback` reverses it. The record is validated with the registry's own
+rules at the next free priority slot; recognition families use the operator's
+BYOK provider configured in the extension popup - the forge never writes an
+API key.
 
 `rea-extractor` is the REA capture suite (v4.4.0). It has no store listing: the
 registry publishes it as a hosted archive pinned by SHA-256, so
@@ -317,6 +339,8 @@ passes configuration through the `env` block of its `mcp_servers` row.
 | `HTTPS_PROXY`, `HTTP_PROXY` | unset | Task-scoped proxy exported by ARTEX; `HTTPS_PROXY` wins over `HTTP_PROXY`. |
 | `UC_MCP_TELEMETRY_DB` | `<data dir>/uc-mcp-telemetry.sqlite` | Tool-call ledger. |
 | `UC_MCP_PROFILE_ROOT` | `<data dir>/uc-mcp-profiles` | Isolated Chrome profiles. |
+| `UC_MCP_FORGE_ROOT` | `<profile root's parent>/uc-mcp-forge` | Root directory holding the extension-forge workspaces (`<slug>/` with `session.json`, `evidence/`, `ocr/`, `knowledge/`, `trials.jsonl`, `extension/`, `dist/`, `record.json`, `registration.json`). `workspace_dir` overrides the workspace for one call. |
+| `UC_FORGE_SKILLS_DIR` | unset (compiled-in `skills/`) | Directory holding skill folders (`<name>/SKILL.md`); when set, `trigger` serves the forge and related skills from disk instead of the compiled-in text. The `skills_dir` argument overrides it per call. |
 | `UC_MCP_CHROME_BINARY` | discovered | Chrome executable. |
 | `UC_MCP_MAX_SESSIONS` | `8` | Concurrent browser ceiling. |
 | `UC_MCP_TOOL_TIMEOUT_SECS` | `300` | Per-call deadline. |
@@ -384,7 +408,21 @@ above. Set them where `uc` runs, not in the `uc-mcp` environment.
   own vision model classify the tiles and click them by coordinate.
 - **The local OCR tier needs its Python dependencies.** Without `rapidocr`
   *and* `onnxruntime` installed it reports no reading and the switchboard falls
-  through to the next path.
+  through to the next path. In the forge, `action: "ocr"` still records the tier
+  configuration, the refusal and the candidate shortlist, and never invents a
+  reading.
+- **A newly registered solver record is visible after a restart.**
+  `mcp_uc_list_solvers` merges `UC_SOLVER_REGISTRY` over the built-in
+  catalogue once per process. After the forge's `action: "register"` writes the
+  catalogue, restart the server (or run it with `UC_SOLVER_REGISTRY` pointing
+  at the rebuilt `index.json`) before expecting the record in
+  `mcp_uc_list_solvers`; the forge's `register` result says so in `next_steps`.
+- **The forge's live-trial gate counts per version and promoted policy.** A
+  policy is promoted only when its offline replay gate passed (at least 5 real
+  samples, precision >= 0.8, recall >= 0.5, math accuracy >= 0.9) and its live
+  trials for the current session version are proven (at least 10 trials at
+  80% or better). Bumping the version with a re-trigger starts a new trial
+  count; the trial ledger is append-only and contradictory trials are rejected.
 - **Explicit selectors are strict by default.** `mcp_uc_locate_element` with
   `explicit_selector` rejects a topological or lower-tier fallback when
   `strict_explicit` is `true` (the default), returning `resolved: false`,
@@ -441,7 +479,7 @@ and works with any AI coding agent that can read a skill folder and call the
 | `autonomous-full-login-route` | Run the complete A-Z route pipeline from intake through mapping, audit, implementation, full REA capture, verification, channel-agnostic delivery, and deployment, with strict explicit-selector checks, challenge-stage handling, blocked-page classification, OCR reload/`retry_text` handling, solver submit ownership, and multi-signal official-domain success verification. |
 | `autonomous-rea-full-capture` | Export the full live REA capture inventory, including authenticated routes, HAR, API/OpenAPI, DOM/storage/meta/links/scripts/frames, HTML/innerHTML/outerHTML, visible text, selectors, anti-bot verdicts, screenshots, accessibility, and telemetry. |
 | `autonomous-reinforcement-learning` | Turn real captures into a provenance-tagged corpus and mathematically evaluate/adapt challenge and route policies with replay, canary, and rollback. |
-| `autonomous-captcha-extension-forge` | Build a complete Manifest V3 CAPTCHA solver extension, verify it live, package it, and register it in the solver catalog. |
+| `autonomous-captcha-extension-forge` | Trigger the forge for an uncovered CAPTCHA family: the discovering AI captures live REA evidence, reads the OCR judge panel, writes the Manifest V3 extension itself, learns from real samples (visual screenshots, timing, arithmetic, logic), proves it in live trials (~8/10), packages it, and registers it in the Google Chrome Extensions catalogue only when every gate passes. |
 | `captcha-vision-solve` | Look at an image-grid CAPTCHA (reCAPTCHA v2/enterprise, hCaptcha, select-all-images widgets) with the agent's own vision model and click the tiles by coordinate when no solver extension produced a token. |
 
 All fifteen skills are also bundled as a plugin-ready folder at
@@ -542,7 +580,7 @@ polling streak.
 ```text
 ARTEX_ANTIPOLL_READ_TOOLS=mcp__uc__mcp_uc_browser_stealth,mcp__uc__mcp_uc_locate_element,mcp__uc__mcp_uc_list_sessions,mcp__uc__mcp_uc_list_solvers
 ARTEX_ANTIPOLL_WAIT_TOOLS=mcp__uc__mcp_uc_resolve_challenge
-ARTEX_ANTIPOLL_MUTATE_TOOLS=mcp__uc__mcp_uc_interact_human,mcp__uc__mcp_uc_navigate,mcp__uc__mcp_uc_browser_launch
+ARTEX_ANTIPOLL_MUTATE_TOOLS=mcp__uc__mcp_uc_interact_human,mcp__uc__mcp_uc_navigate,mcp__uc__mcp_uc_browser_launch,mcp__uc__mcp_uc_autonomous_captcha_extension_forge
 ```
 
 The values must be the **qualified** names. ARTEX matches these lists with
@@ -552,9 +590,9 @@ The values must be the **qualified** names. ARTEX matches these lists with
 ## Development
 
 ```bash
-cargo test -p uc-mcp                                 # 135 unit tests
+cargo test -p uc-mcp                                 # 191 unit tests
 python -m unittest discover -s services/egress-mesh -p 'test_*.py'  # 4 egress bridge tests
-node scripts/mcp-smoke.js target/debug/uc-mcp        # 118 MCP conformance checks
+node scripts/mcp-smoke.js target/debug/uc-mcp        # 119 MCP conformance checks
 node scripts/mcp-http-e2e.js target/debug/uc-mcp     # 14 HTTP transport and CLI checks
 node scripts/mcp-browser-e2e.js target/debug/uc-mcp  # 54 real-browser checks
 node scripts/mcp-solver-e2e.js target/debug/uc-mcp   # 43 solver-extension checks
@@ -607,6 +645,20 @@ crates/uc-mcp/src/
 ├── transport.rs   STDIO and Streamable HTTP
 ├── server.rs      tool registry and handshake metadata
 └── tools/         one module per UC-2 subsystem, plus network.rs, solvers.rs, and extension_forge/
+    └── extension_forge/
+        ├── mod.rs        tool arguments, action dispatch and lifecycle tests
+        ├── workspace.rs  session state, workspace paths, family and vocabulary validation
+        ├── skill.rs      SKILL.md loader (compiled-in or UC_FORGE_SKILLS_DIR) and trigger payload
+        ├── evidence.rs   live REA capture into evidence/ (snapshot, HAR, API, OpenAPI, screenshot)
+        ├── ocr.rs        local OCR tier runs into ocr/readings.jsonl
+        ├── visual.rs     PNG decode, dHash/aHash fingerprints and the visual-signature map
+        ├── rl.rs         verdict classification, arithmetic check and deterministic reward
+        ├── knowledge.rs  real samples into knowledge/samples.jsonl and visuals.json
+        ├── policy.rs     policy candidates, replay metrics, offline gate and promotion
+        ├── trials.rs     live canary ledger and the ~8/10 proof gate
+        ├── validate.rs   Manifest V3 validation of the AI-written extension
+        ├── package.rs    deterministic zip packaging with a pinned SHA-256
+        └── registry.rs   uc-solver-registry record, index, README table, register and rollback
 ```
 
 ### Notes on the design document

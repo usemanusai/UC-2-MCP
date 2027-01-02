@@ -196,6 +196,7 @@ mod tests {
             egress_proxy: None,
             telemetry_db: dir.join("telemetry.sqlite"),
             profile_root: dir.join("profiles"),
+            forge_root: dir.join("forge"),
             chrome_binary: None,
             max_sessions: 2,
             tool_timeout: std::time::Duration::from_secs(30),

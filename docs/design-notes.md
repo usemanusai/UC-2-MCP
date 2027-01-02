@@ -172,8 +172,10 @@ measured-slope feedback up to 24 iterations, using the configured tolerance,
 and restore the best measured sample before releasing; earlier versions
 stopped at a two-pixel residual and carried a target bias piece that could
 leave a drag 2 to 4 px short of the target. Stale X sockets and locks from a
-previous Xvfb are cleaned when a display number is reclaimed, so container
-restarts do not exhaust the 99-114 display range.
+previous Xvfb are cleaned when a display number is reclaimed; a stale path
+that cannot be removed (for example a dangling symlink owned by another user
+in the sticky `/tmp`) is skipped, so container restarts do not exhaust the
+99-114 display range.
 
 ## hCaptcha and reCAPTCHA image-grid solvers
 
@@ -206,3 +208,40 @@ The Raptor reCAPTCHA record had been removed from the catalogue on a
 false-negative test: the lab's `/recaptcha` page uses Google's always-pass test
 site key, which shows only a checkbox and never an image grid. Against a real
 reCAPTCHA v2 image challenge the extension auto-opens and solves the grid.
+
+## Autonomous extension forge
+
+`mcp_uc_autonomous_captcha_extension_forge` was first shipped as a static
+template generator. That was the wrong shape: a template can only cover
+families whose DOM and verdict vocabulary were known when it was written, and
+it asked the tool to write solver code it could not test against the live
+challenge. The tool is now the trigger and laboratory for the
+`autonomous-captcha-extension-forge` skill:
+
+- `action: "trigger"` serves the SKILL.md (compiled in from `skills/`, or read
+  from `UC_FORGE_SKILLS_DIR` / `skills_dir`) and creates the workspace. The AI
+  that discovered the family writes the Manifest V3 extension itself in
+  `extension/`.
+- `capture` records live REA evidence from the headful session; `ocr` records
+  readings from the existing local OCR tier and its shipped 11-judge panel
+  (`votes`, `share`, `agreement`, `score`, `candidates`); `sample` records real
+  observations with verdict class, timing, arithmetic check, reward,
+  dHash/aHash visual clusters and the linked OCR reading; `evaluate` replays
+  policy candidates over the real samples with the offline gate; `trial`
+  records live canary trials.
+- `validate` is the Manifest V3 gate (referenced files, real PNG icons with
+  matching dimensions, no remote code or `eval`, no embedded credentials,
+  catalogue-valid session metadata); `package` builds a deterministic zip with
+  a pinned SHA-256; `register` admits the record into `uc-solver-registry`
+  only when validation passes, a policy is promoted (offline gate passed) and
+  the promoted policy's live trials for the current version are proven (at
+  least 10 trials at 80%, ~8/10). `rollback` removes the record and rebuilds
+  the index and README table.
+
+The record, index and README records table the forge writes match
+`scripts/build-index.mjs` and `scripts/records-table.mjs` (canonical JSON with
+sorted keys, two-space indent and a trailing newline; README rows generated
+from the composed index), so a registration produces a catalogue that passes
+`npm run validate` and `npm run build:check`. A record registered while the
+server runs appears in `mcp_uc_list_solvers` after a restart, because the
+registry is merged once per process.

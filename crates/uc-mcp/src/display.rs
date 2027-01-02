@@ -118,7 +118,9 @@ fn free_display_number() -> Result<u32, String> {
     for number in FIRST_DISPLAY..FIRST_DISPLAY + 16 {
         let socket = Path::new("/tmp/.X11-unix").join(format!("X{number}"));
         let lock = Path::new("/tmp").join(format!(".X{number}-lock"));
-        if !socket.exists() && !lock.exists() {
+        // A dangling symlink or stale socket does not satisfy `exists()`, yet
+        // Xvfb refuses to bind over it, so test the path itself and clean it.
+        if std::fs::symlink_metadata(&socket).is_err() && !lock.exists() {
             return Ok(number);
         }
         if display_in_use(&lock) {
@@ -126,7 +128,11 @@ fn free_display_number() -> Result<u32, String> {
         }
         let _ = std::fs::remove_file(&socket);
         let _ = std::fs::remove_file(&lock);
-        return Ok(number);
+        // The stale path may live in a sticky directory owned by another user,
+        // where the removal is refused; only claim the number when it is gone.
+        if std::fs::symlink_metadata(&socket).is_err() && !lock.exists() {
+            return Ok(number);
+        }
     }
     Err("no free X display number in the 99-114 range".to_string())
 }
@@ -158,5 +164,6 @@ mod tests {
         assert!((FIRST_DISPLAY..FIRST_DISPLAY + 16).contains(&number));
         let socket = Path::new("/tmp/.X11-unix").join(format!("X{number}"));
         assert!(!socket.exists());
+        assert!(std::fs::symlink_metadata(&socket).is_err());
     }
 }

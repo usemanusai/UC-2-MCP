@@ -36,6 +36,9 @@ pub const MAX_SESSIONS_ENV: &str = "UC_MCP_MAX_SESSIONS";
 /// Environment variable bounding a single tool call.
 pub const TOOL_TIMEOUT_ENV: &str = "UC_MCP_TOOL_TIMEOUT_SECS";
 
+/// Environment variable overriding the forge workspace root.
+pub const FORGE_ROOT_ENV: &str = "UC_MCP_FORGE_ROOT";
+
 /// Default ARTEX recording proxy, matching the compose service name.
 pub const DEFAULT_EGRESS_PROXY: &str = "socks5://172.17.0.1:40001";
 
@@ -56,6 +59,9 @@ pub struct ServerConfig {
     pub telemetry_db: PathBuf,
     /// Root directory for isolated Chrome profiles.
     pub profile_root: PathBuf,
+    /// Root directory holding the extension-forge workspaces (evidence, OCR
+    /// readings, RL knowledge, trials and the AI-authored extension).
+    pub forge_root: PathBuf,
     /// Chrome binary override; discovery runs when unset.
     pub chrome_binary: Option<PathBuf>,
     /// Concurrent session ceiling.
@@ -68,15 +74,25 @@ impl ServerConfig {
     /// Resolve configuration from the process environment.
     pub fn from_env() -> Self {
         let data_dir = default_data_dir();
+        let profile_root = std::env::var_os(PROFILE_ROOT_ENV)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| data_dir.join("uc-mcp-profiles"));
+        let forge_root = std::env::var_os(FORGE_ROOT_ENV)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                profile_root
+                    .parent()
+                    .map(|parent| parent.join("uc-mcp-forge"))
+                    .unwrap_or_else(|| profile_root.join("uc-mcp-forge"))
+            });
         ServerConfig {
             settings_path: std::env::var_os(SETTINGS_PATH_ENV).map(PathBuf::from),
             egress_proxy: resolve_egress_proxy(),
             telemetry_db: std::env::var_os(TELEMETRY_DB_ENV)
                 .map(PathBuf::from)
                 .unwrap_or_else(|| data_dir.join("uc-mcp-telemetry.sqlite")),
-            profile_root: std::env::var_os(PROFILE_ROOT_ENV)
-                .map(PathBuf::from)
-                .unwrap_or_else(|| data_dir.join("uc-mcp-profiles")),
+            profile_root,
+            forge_root,
             chrome_binary: std::env::var_os(CHROME_BINARY_ENV).map(PathBuf::from),
             max_sessions: env_usize(MAX_SESSIONS_ENV).unwrap_or(DEFAULT_MAX_SESSIONS),
             tool_timeout: Duration::from_secs(
@@ -409,6 +425,7 @@ mod tests {
             egress_proxy: None,
             telemetry_db: PathBuf::from("t.sqlite"),
             profile_root: PathBuf::from("profiles"),
+            forge_root: PathBuf::from("forge"),
             chrome_binary: None,
             max_sessions: DEFAULT_MAX_SESSIONS,
             tool_timeout: Duration::from_secs(DEFAULT_TOOL_TIMEOUT_SECS),
