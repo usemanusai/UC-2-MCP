@@ -104,7 +104,7 @@ than hanging.
 
 | Input | Source |
 | :--- | :--- |
-| Evidence bundle | `mcp_uc_screenshot`, `mcp_uc_capture_page_evidence` with `include_snapshot: true` and `include_har`/`include_api`/`include_openapi`, `mcp_uc_capture_network`, `mcp_uc_extract_accessibility_tree`, `mcp_uc_export_telemetry`, complete capture manifest (native HAR 1.2, API/OpenAPI/GraphQL/WebSocket/SSE, DOM/storage, selector maps, anti-bot verdict, snapshot fields), route report JSON. |
+| Evidence bundle | `mcp_uc_screenshot`, `mcp_uc_capture_page_evidence` with `include_snapshot: true` and `include_har`/`include_api`/`include_openapi`, `mcp_uc_capture_network`, `mcp_uc_extract_accessibility_tree`, `mcp_uc_export_telemetry`, complete capture manifest (native HAR 1.2, API/OpenAPI/GraphQL/WebSocket/SSE, DOM/storage, selector maps, anti-bot verdict, `challenge_stage`, `blocked_page`, strict explicit-selector results, multi-signal official-domain post-login verification, snapshot fields), route report JSON. |
 | Outcome | Success, final failure, retryable failure, objective result. |
 | Delivery policy | Environment/config-selected channel, allowed/forbidden destinations, message templates, pin rules, retry cap, redaction rules, artifact packaging rules. |
 | Channel adapter | Connected MCP/CLI/API for the chosen channel; adapter capabilities and verification method. |
@@ -191,6 +191,11 @@ route code when config can supply it.
     "login_form",
     "live_map",
     "challenge_verdict",
+    "challenge_stage",
+    "blocked_page",
+    "selector_verification",
+    "official_domain_verification",
+    "post_login_verification",
     "html",
     "innerHTML",
     "outerHTML",
@@ -238,13 +243,16 @@ Rules:
 
 1. Collect the complete evidence bundle from the successful run:
    - complete REA capture artifacts: login-form fields/selectors, live
-     selector map, passive anti-bot verdict, HTML/innerHTML/outerHTML/lengths/
-     truncation/hash, visible text/lengths/truncation, forms, meta, links,
-     scripts, frames, storage keys/sizes, cookie names, DOM summary, resource
-     hosts, post-login verdict, HAR, API/OpenAPI/GraphQL/WebSocket/SSE
-     artifacts, accessibility tree, viewport/full-page screenshots, telemetry,
-     navigation trace, and replay manifest;
-   - route report with target/account reference, result, timestamps, and
+     selector map, passive anti-bot verdict, `challenge_stage`, `blocked_page`
+     diagnostic, HTML/innerHTML/outerHTML/lengths/truncation/hash, visible
+     text/lengths/truncation, forms, meta, links, scripts, frames, storage
+     keys/sizes, cookie names, DOM summary, resource hosts, post-login verdict,
+     HAR, API/OpenAPI/GraphQL/WebSocket/SSE artifacts, accessibility tree,
+     viewport/full-page screenshots, telemetry, navigation trace, and replay
+     manifest;
+   - route report with target/account reference, result, timestamps,
+     official-domain redirect verification, strict explicit-selector results,
+     multi-signal post-login verification, challenge-stage handling, and
      delivery contract.
 2. Redact secrets; mask credential labels (for example first characters of
    username plus domain, never password). Preserve `html`, `innerHTML`, and
@@ -266,7 +274,10 @@ not for retryable pending or infra-backoff attempts.
 
 1. Build a compact alert:
    `Login failed - target <target> - account #<id> - attempts <n>/<max>`
-   followed by `Reason: <classified reason>`.
+   followed by `Reason: <classified reason>` (for example selector drift,
+   challenge failure, inline-CAPTCHA misclassification, OCR rejection,
+   credential rejection, egress/risk block, official-domain mismatch, or
+   marketing-homepage false positive).
 2. Send through the selected adapter to every approved destination.
 3. If `pin_policy` includes failure alerts and the adapter supports pinning,
    pin each alert. Keep prior pins pinned unless policy explicitly says
@@ -323,9 +334,11 @@ Return a structured result for every evidence bundle:
 - Every sent item/file/link is verified or explicitly marked unverified.
 - The complete REA capture inventory (bridge fields, DOM/storage/meta/links/
   scripts/frames/DOM summary/resource hosts/post-login, selector maps,
-  anti-bot verdict, HAR, API/OpenAPI, accessibility, screenshots, telemetry)
-  is delivered or its durable location is recorded; screenshot-only delivery
-  is not reported as complete evidence.
+  anti-bot verdict, `challenge_stage`, `blocked_page`, strict selector
+  verification, official-domain and multi-signal post-login verification, HAR,
+  API/OpenAPI, accessibility, screenshots, telemetry) is delivered or its
+  durable location is recorded; screenshot-only delivery is not reported as
+  complete evidence.
 - Required pins are verified or explicitly marked `not_supported`; no
   unintended unpin occurred.
 - No forbidden destination received anything.

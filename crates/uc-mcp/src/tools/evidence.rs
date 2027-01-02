@@ -16,7 +16,8 @@ use serde_json::{json, Value};
 
 use uc_browser::rea_bridge::{
     capture_login_form_with, challenge_verdict_with, live_selectors_with, page_snapshot_with,
-    ReaPageSnapshotOptions, DEFAULT_BRIDGE_ATTEMPTS, DEFAULT_BRIDGE_TIMEOUT_MS,
+    ReaChallengeVerdict, ReaPageSnapshotOptions, DEFAULT_BRIDGE_ATTEMPTS,
+    DEFAULT_BRIDGE_TIMEOUT_MS,
 };
 
 use crate::error::{ToolResult, UcMcpError};
@@ -125,6 +126,153 @@ fn default_attempts() -> u32 {
     DEFAULT_BRIDGE_ATTEMPTS
 }
 
+/// Whether a challenge category names a form-inline image or text CAPTCHA.
+fn is_inline_captcha_category(category: &str) -> bool {
+    let lowered = category.to_ascii_lowercase();
+    ["image", "text", "ocr", "distorted"]
+        .iter()
+        .any(|needle| lowered.contains(needle))
+}
+
+/// Whether a challenge category names a page-level widget or interstitial.
+fn is_page_challenge_category(category: &str) -> bool {
+    let lowered = category.to_ascii_lowercase();
+    [
+        "slider",
+        "turnstile",
+        "recaptcha",
+        "hcaptcha",
+        "cloudflare",
+        "geetest",
+        "aliyun",
+        "netsec",
+        "checkbox",
+        "interactive",
+        "widget",
+    ]
+    .iter()
+    .any(|needle| lowered.contains(needle))
+}
+
+/// Classify where a challenge sits in the login flow.
+///
+/// The extension reports challenge signals for the whole page, so a text or
+/// image CAPTCHA embedded in the login form arrives with the same flags as a
+/// Cloudflare interstitial. The stage separates the two cases: a form-inline
+/// CAPTCHA is answered before submit after credentials are typed, while a
+/// page challenge must be cleared before the form is used. Mixed signals stay
+/// on the page-challenge path so a page widget is never skipped because an
+/// inline category is also present.
+fn classify_challenge_stage(verdict: &ReaChallengeVerdict, has_login_form: bool) -> Value {
+    let inline_categories: Vec<&str> = verdict
+        .categories
+        .iter()
+        .map(String::as_str)
+        .filter(|category| is_inline_captcha_category(category))
+        .collect();
+    let page_categories: Vec<&str> = verdict
+        .categories
+        .iter()
+        .map(String::as_str)
+        .filter(|category| is_page_challenge_category(category))
+        .collect();
+    let inline_captcha = !inline_categories.is_empty();
+    let page_widget = !page_categories.is_empty();
+    let blocking = verdict.has_blocking_challenge;
+
+    let (stage, recommended_action, note) = if verdict.is_clear() {
+        (
+            "clear",
+            "proceed",
+            "No challenge signals are present on the page.",
+        )
+    } else if inline_captcha && has_login_form && !page_widget {
+        (
+            "inline_form_captcha",
+            "fill_credentials_then_solve_pre_submit_captcha",
+            "The CAPTCHA sits on the login form; do not run a page-challenge solve before typing credentials.",
+        )
+    } else if inline_captcha && has_login_form && page_widget {
+        (
+            "page_challenge",
+            "resolve_page_challenge_before_form",
+            "Both page-level and inline challenge categories were reported; clear the page challenge first, then re-capture the form.",
+        )
+    } else if inline_captcha {
+        (
+            "inline_or_page_challenge",
+            "capture_login_form_or_snapshot_to_distinguish_inline_form_captcha",
+            "An image or text CAPTCHA is present but no login form was captured; re-capture with challenge_only false or include_snapshot true.",
+        )
+    } else if blocking || page_widget {
+        (
+            "page_challenge",
+            "resolve_page_challenge_before_form",
+            "A blocking page-level challenge is present; clear it and wait for the page to settle before locating the form.",
+        )
+    } else {
+        (
+            "challenge",
+            "inspect_challenge_evidence_and_solve",
+            "Challenge signals are present without a known page or inline category; inspect the evidence before solving.",
+        )
+    };
+
+    json!({
+        "stage": stage,
+        "recommended_action": recommended_action,
+        "note": note,
+        "inline_captcha": inline_captcha,
+        "has_login_form": has_login_form,
+        "blocking": blocking,
+        "requires_human_intervention": verdict.requires_human_intervention,
+        "categories": verdict.categories.clone(),
+        "inline_categories": inline_categories,
+        "page_categories": page_categories,
+    })
+}
+
+/// Detect block-page and egress-rejection markers in the page title and the
+/// extension's challenge summary.
+///
+/// This is a diagnostic signal, not an authoritative failure verdict: a site
+/// can show "access denied" on an authorization error too. Routes combine it
+/// with the login URL and configured failure markers before classifying an
+/// egress or risk block.
+fn blocked_page_signals(title: &str, challenge_summary: &str) -> Vec<String> {
+    const MARKERS: &[&str] = &[
+        "access denied",
+        "attention required",
+        "request blocked",
+        "access to this page has been denied",
+        "you have been blocked",
+        "has been blocked",
+        "ip address has been blocked",
+        "unusual traffic",
+        "too many requests",
+        "rate limit exceeded",
+        "403 forbidden",
+        "error 1020",
+        "error 1015",
+        "error 1009",
+        "zugriff verweigert",
+        "accès refusé",
+        "acceso denegado",
+        "acesso negado",
+        "accesso negato",
+        "toegang geweigerd",
+        "доступ запрещён",
+        "erişim reddedildi",
+        "akses ditolak",
+    ];
+    let haystack = format!("{} {}", title, challenge_summary).to_ascii_lowercase();
+    MARKERS
+        .iter()
+        .filter(|marker| haystack.contains(**marker))
+        .map(|marker| (*marker).to_string())
+        .collect()
+}
+
 /// Capture the login form and the challenge verdict for the current page.
 pub async fn capture_page_evidence(
     state: &ServerState,
@@ -164,6 +312,12 @@ pub async fn capture_page_evidence(
         }
     };
 
+    let has_login_form = login_form
+        .as_ref()
+        .is_some_and(|capture| capture.username.is_some() || capture.password.is_some());
+    let challenge_stage = classify_challenge_stage(&challenge, has_login_form);
+    let blocked_signals = blocked_page_signals(&title, &challenge.summary);
+    let blocked_suspected = !blocked_signals.is_empty();
     let mut result = json!({
         "session_id": session_id,
         "url": url,
@@ -171,6 +325,17 @@ pub async fn capture_page_evidence(
         "solver": "rea-extractor",
         "challenge": challenge,
         "challenge_clear": challenge.is_clear(),
+        "challenge_stage": challenge_stage,
+        "blocked_page": {
+            "suspected": blocked_suspected,
+            "signals": blocked_signals,
+            "recommended_action": if blocked_suspected {
+                "classify_egress_or_risk_block_before_login"
+            } else {
+                "none"
+            },
+            "sources_examined": ["title", "challenge_summary"],
+        },
         "timeout_ms": timeout_ms,
         "attempts": attempts,
         "fallback_reason": Value::Null,
@@ -376,5 +541,100 @@ mod tests {
         assert_eq!(args.max_network_entries, Some(50));
         assert_eq!(args.max_body_bytes, 8192);
         assert_eq!(args.output_dir.as_deref(), Some("captures"));
+    }
+
+    fn verdict(categories: &[&str], blocking: bool) -> ReaChallengeVerdict {
+        ReaChallengeVerdict {
+            url: "https://example.test/login".to_string(),
+            challenge_present: !categories.is_empty(),
+            has_blocking_challenge: blocking,
+            requires_human_intervention: blocking,
+            categories: categories.iter().map(|value| value.to_string()).collect(),
+            vendors: Vec::new(),
+            token_populated_count: 0,
+            summary: String::new(),
+            scanned_at: 0,
+        }
+    }
+
+    #[test]
+    fn clear_page_reports_the_clear_stage() {
+        let stage = classify_challenge_stage(&verdict(&[], false), true);
+        assert_eq!(stage["stage"], json!("clear"));
+        assert_eq!(stage["recommended_action"], json!("proceed"));
+        assert_eq!(stage["inline_captcha"], json!(false));
+    }
+
+    #[test]
+    fn blocking_page_widget_reports_the_page_challenge_stage() {
+        let stage = classify_challenge_stage(&verdict(&["turnstile"], true), true);
+        assert_eq!(stage["stage"], json!("page_challenge"));
+        assert_eq!(
+            stage["recommended_action"],
+            json!("resolve_page_challenge_before_form")
+        );
+        assert_eq!(stage["page_categories"], json!(["turnstile"]));
+    }
+
+    #[test]
+    fn inline_image_captcha_on_a_login_form_is_not_a_page_challenge() {
+        let stage = classify_challenge_stage(&verdict(&["image_text"], true), true);
+        assert_eq!(stage["stage"], json!("inline_form_captcha"));
+        assert_eq!(
+            stage["recommended_action"],
+            json!("fill_credentials_then_solve_pre_submit_captcha")
+        );
+        assert_eq!(stage["inline_captcha"], json!(true));
+        assert_eq!(stage["inline_categories"], json!(["image_text"]));
+    }
+
+    #[test]
+    fn inline_captcha_without_a_captured_form_needs_distinction() {
+        let stage = classify_challenge_stage(&verdict(&["image_text"], true), false);
+        assert_eq!(stage["stage"], json!("inline_or_page_challenge"));
+        assert_eq!(
+            stage["recommended_action"],
+            json!("capture_login_form_or_snapshot_to_distinguish_inline_form_captcha")
+        );
+    }
+
+    #[test]
+    fn mixed_inline_and_page_signals_stay_on_the_page_challenge_path() {
+        let stage = classify_challenge_stage(&verdict(&["image_text", "turnstile"], true), true);
+        assert_eq!(stage["stage"], json!("page_challenge"));
+        assert_eq!(stage["inline_captcha"], json!(true));
+        assert_eq!(stage["page_categories"], json!(["turnstile"]));
+    }
+
+    #[test]
+    fn unknown_non_blocking_signals_use_the_generic_challenge_stage() {
+        let stage = classify_challenge_stage(&verdict(&["behavioral"], false), true);
+        assert_eq!(stage["stage"], json!("challenge"));
+        assert_eq!(
+            stage["recommended_action"],
+            json!("inspect_challenge_evidence_and_solve")
+        );
+    }
+
+    #[test]
+    fn block_page_signals_cover_english_and_localized_titles() {
+        assert_eq!(
+            blocked_page_signals("Access Denied", "no challenge signals detected"),
+            vec!["access denied".to_string()]
+        );
+        assert_eq!(
+            blocked_page_signals("Zugriff verweigert", ""),
+            vec!["zugriff verweigert".to_string()]
+        );
+        assert_eq!(
+            blocked_page_signals("Request blocked", "error 1020"),
+            vec!["request blocked".to_string(), "error 1020".to_string()]
+        );
+    }
+
+    #[test]
+    fn clean_login_titles_do_not_trigger_block_page_signals() {
+        assert!(blocked_page_signals("Sign in", "no challenge signals detected").is_empty());
+        assert!(blocked_page_signals("Log in to your account", "").is_empty());
     }
 }

@@ -157,8 +157,12 @@ Classify the outcome before writing state:
 | Login success with complete evidence | `success` | credential attempt consumed | Deliver complete REA capture inventory (bridge fields + HAR/API/OpenAPI/DOM/storage/selectors/anti-bot/accessibility/screenshots/telemetry) through selected channel; close/clean. |
 | Login success but required evidence missing/truncated | `pending` (or `failed` after capture retry cap) | credential attempt consumed | Re-capture or requeue the capture stage; never mark success on screenshot-only/partial evidence. |
 | Login success but delivery failed/unverified | `pending` (or `failed` after delivery retry cap) | credential attempt consumed | Retry delivery through selected channel adapter; record exact adapter error; preserve evidence. |
-| Credential rejected after challenge cleared | `failed` if attempts exhausted, else `pending` | credential attempt consumed | Backoff; quarantine/reject credential after max. |
-| Challenge/infra failure | `pending` (or `failed` after max infra) | credential attempt not consumed | Exponential backoff; cooldown on risk/rate-limit. |
+| Credential rejected after challenge cleared | `failed` if attempts exhausted, else `pending` | credential attempt consumed | Backoff; quarantine/reject credential after max. Confirm localized `failure_text` markers and official-domain URL before classifying. |
+| Challenge/infra failure | `pending` (or `failed` after max infra) | credential attempt not consumed | Exponential backoff; cooldown on risk/rate-limit; honor `challenge_stage` and OCR reload retries. |
+| Inline form CAPTCHA misclassified or OCR unreadable/rejected | `pending` (or `failed` after max challenge attempts) | credential attempt not consumed | Requeue with stage-aware policy: type credentials first, reload for a fresh challenge, honor `retry_text` and submit ownership. |
+| Blocked page / egress risk block (`blocked_page.suspected`/`blocked_text`) | `pending` with cooldown (or `failed` after egress policy cap) | credential attempt not consumed | Rotate/rebind egress, cool down, allocate fresh profile; never submit credentials on the block page. |
+| Marketing homepage false positive | `pending` for re-verification (or `failed` if route predicate is wrong) | credential attempt consumed | Require multi-signal official-domain success; repair predicate and re-canary before retrying. |
+| Official-domain/redirect mismatch | `failed` | credential attempt not consumed | Record chain; reject lookalike/phishing clone; repair entry URL/allow-list. |
 | Interrupted/stopped | `pending` | attempt released | Reclaim on next loop. |
 | Worker crash/timeout | `pending` (or `failed` after max infra) | credential attempt not consumed | Release claim with backoff; cleanup. |
 | Unsupported capability | `failed` | no retry loop | Record capability gap. |
@@ -195,7 +199,11 @@ When a user or policy requires restarting a batch or requeueing completed items
 - Infra attempts: separate counter with higher cap; exponential backoff; risk
   or rate-limit codes trigger a global cooldown and fresh identity/egress for
   the next attempt.
-- Never retry a credential rejection by rotating identity or changing target.
+- Challenge attempts: separate counter; inline CAPTCHA OCR no-reading/rejection
+  reloads count against the challenge attempt cap, not the credential cap.
+- Never retry a credential rejection by rotating identity or changing target,
+  and never classify a blocked page, unresolved challenge, or marketing
+  homepage as a credential rejection or success.
 - Cap concurrency to protect the target and local resources; back off on
   repeated infra/risk failures.
 
@@ -210,6 +218,8 @@ When a user or policy requires restarting a batch or requeueing completed items
 | Rate-limit/risk cooldown | Sleep until cooldown; reset streak after successful pass. |
 | Disk/evidence pressure | Prune according to retention; keep reports/evidence required by policy. |
 | Missing/truncated REA evidence | Re-capture with higher limits or requeue capture stage; do not mark success. |
+| Blocked-page signal or egress block | Pause the target/egress pool, cool down, rotate egress, and re-check `blocked_page` before the next claim. |
+| Challenge stage mismatch or OCR retry loop | Inspect `challenge_stage`, `retry_text`, and solver `submitted` flag; reload fresh challenge and stop after the challenge cap. |
 | Delivery channel unavailable | Resolve channel from environment/config first; interactive menu only when available; unattended records `delivery_unconfigured`; record exact missing adapter/permission; do not silently substitute. |
 | Repeated crash loop | Backoff and mark items infra-failed after cap; report. |
 

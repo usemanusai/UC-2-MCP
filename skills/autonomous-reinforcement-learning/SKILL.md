@@ -90,16 +90,22 @@ secrets, contradictory labels, or outcomes not backed by tool evidence.
 Extract deterministic, inspectable features from real samples:
 
 - challenge family and variant signature (widget structure, DOM markers,
-  iframe/frame path, verdict-code vocabulary, token fields);
+  iframe/frame path, verdict-code vocabulary, token fields), plus
+  `challenge_stage`, stage-misclassification rate, solver submit ownership,
+  and OCR no-reading/rejection/reload outcomes;
 - visual/geometry features (widget bounds, target geometry, image dimensions,
   drag residual/piece tracking, verify code history);
-- selector stability across captures and selector tiers;
+- selector stability across captures and selector tiers, strict
+  explicit-selector fallback rate, and fallback-selector mismatch rate;
 - timing distributions (navigation, selector wait, challenge solve, verify,
   redirect, per-tool latency);
 - interaction profile (pointer path type, WPM, pause lengths, scroll steps);
 - solver-path performance by family, host, extension version, and settings;
 - stealth/egress context (fingerprint patch timing, headless mode, egress
-  class/binding, ASN/risk observations);
+  class/binding, ASN/risk observations, `blocked_page` signal rate);
+- post-login verification quality (signal count, official-domain redirect
+  mismatches, localized `failure_text` matches, marketing-homepage false
+  positives);
 - failure signatures (timeouts, rejected verdicts, risk codes, credential
   rejections, unsupported families).
 
@@ -120,10 +126,14 @@ tie-breaking:
 - risk-block or identity/egress violation: strong penalty;
 - credential rejection: separate outcome class, excluded from challenge policy
   reward;
+- false success (marketing homepage, unresolved challenge, blocked page, or
+  wrong-domain redirect labeled as login success): strong penalty and invalid
+  sample for success-policy training;
 - unsupported/fabricated data: invalid sample, excluded from training.
 
 Track at minimum: success rate, verified solve rate, mean/percentile latency,
 retry count, risk-block rate, credential-rejection classification accuracy,
+challenge-stage accuracy, OCR retry success rate, false-success rate,
 regression rate, and sample coverage. Use confidence intervals or lower
 confidence bounds for comparisons; do not promote a candidate on a single
 lucky attempt or tiny sample.
@@ -134,8 +144,13 @@ Represent a policy as a versioned, inspectable configuration document covering
 only dimensions supported by real evidence:
 
 - solver selection order and per-family eligibility;
+- challenge-stage routing (page challenge vs inline form CAPTCHA vs
+  post-submit challenge), solver submit-ownership handling, and OCR
+  reload/`retry_text` policy;
 - solver settings (priority, attempts, timeouts, refresh policy, drag mode or
   extension storage values);
+- strict explicit-selector policy, ordered pre-step candidate lists, and
+  multi-signal success/failure-marker predicates;
 - stealth timing and host exclusions;
 - pointer/typing/scroll timing profiles;
 - challenge retry/refresh/cooldown rules;
@@ -230,6 +245,9 @@ audit trail. No unbounded randomization and no silent production edits.
 | Offline pass, canary fail | Roll back; record failed candidate and evidence. |
 | Regression after promotion | Auto-rollback to prior version; preserve experiment record. |
 | Credential rejection mislabeled as challenge failure | Reclassify; exclude from solver reward; fix labeler. |
+| Inline form CAPTCHA mislabeled as page challenge | Reclassify by `challenge_stage`; fix stage-routing features and labeler. |
+| OCR unreadable/misread or solver did not submit | Label as OCR/submit-ownership outcome; do not reward credential rejection or fake success. |
+| Marketing homepage or wrong-domain redirect labeled success | Mark false success; penalize, quarantine, and require multi-signal official-domain verification. |
 | Unsupported new challenge family | Hand to challenge/extension forging; do not force a policy change. |
 | Egress/risk block | Apply cooldown/rotation policy; do not reward aggressive retries. |
 

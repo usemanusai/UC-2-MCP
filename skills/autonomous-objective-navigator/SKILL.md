@@ -143,16 +143,27 @@ confidence rather than asking a human to pick a selector.
 - `mcp_uc_capture_page_evidence` with `include_snapshot: true`,
   `include_html: true`, `include_text: true`, `include_har: true`,
   `include_api: true`, and `include_openapi: true`.
-- Confirm the post-login verdict and URL/title are not the login page.
+- Confirm authentication with multiple independent signals on the official
+  domain: final URL/redirect chain, `post_login.authenticated` and
+  `post_login.signals`, absence of `has_password_field`, authenticated
+  selector/storage/API state, and no configured `failure_text` marker.
+- Reject logged-out marketing-homepage false positives: visible `Log in`,
+  `Sign up`, or `account_circle Login` links alone are not proof of login.
+- Read `challenge_stage`; if it is a page challenge or post-login challenge,
+  resolve and re-capture before treating the state as authenticated. If the
+  final host is not the official domain, stop and classify a domain/redirect
+  or phishing-clone mismatch.
 - If still on login/challenge, return to the login route; do not navigate
   from an unauthenticated state.
 - Capture the complete REA landing bundle using the full inventory in
   `autonomous-rea-full-capture`: login-form/live-selector maps, passive
-  anti-bot verdict, HTML/innerHTML/outerHTML/lengths/hash/truncation, visible
+  anti-bot verdict with `challenge_stage` and `blocked_page`, strict explicit
+  selector results, HTML/innerHTML/outerHTML/lengths/hash/truncation, visible
   text/lengths/truncation, forms, meta, links, scripts, frames, storage
-  keys/sizes, cookie names, DOM summary, resource hosts, post-login verdict,
-  native HAR 1.2 and API/OpenAPI/GraphQL/WebSocket/SSE artifacts, accessibility
-  tree, viewport/full-page screenshots, and telemetry.
+  keys/sizes, cookie names, DOM summary, resource hosts, post-login verdict
+  and its signals, official-domain verification, native HAR 1.2 and
+  API/OpenAPI/GraphQL/WebSocket/SSE artifacts, accessibility tree,
+  viewport/full-page screenshots, and telemetry.
 - Do not treat a screenshot as the complete landing capture.
 
 ### 2. Discover paths to the objective
@@ -267,7 +278,9 @@ the abbreviated fields shown in the example.
 
 | Class | Signal | Response |
 | :--- | :--- | :--- |
-| `not_authenticated` | Redirected to login/challenge | Return to login route; do not continue. |
+| `not_authenticated` | Redirected to login/challenge, or only logged-out `Log in`/`Sign up`/`account_circle Login` links are present | Return to login route; require multi-signal authenticated proof; do not continue from a marketing page. |
+| `domain_mismatch` | Final URL host is outside the official domain or redirect chain leaves it | Stop navigation, record the chain, reject lookalike/phishing clone, repair entry URL/allow-list. |
+| `inline_captcha_misclassified` | `challenge_stage.stage == "inline_form_captcha"` but a page-challenge solve ran | Re-capture the form, type credentials first, solve the pre-submit CAPTCHA, submit only if the solver did not. |
 | `target_missing` | Authenticated but no path to objective found | Try search/sitemap/menus; report missing target with discovered navigation map. |
 | `permission_denied` | 403/disabled page/role message | Report blocker; do not attempt privilege escalation. |
 | `challenge` | Challenge appears post-login | Call `mcp_uc_resolve_challenge`; retry path once. |
@@ -282,7 +295,8 @@ the abbreviated fields shown in the example.
 
 ## Verification and completion
 
-- Objective predicate is proven by recorded evidence.
+- Objective predicate is proven by recorded evidence, including multi-signal
+  official-domain authentication and absence of `failure_text` markers.
 - Both the authenticated landing bundle and objective bundle contain the
   complete REA capture inventory (bridge fields, DOM/storage/meta/links/
   scripts/frames/DOM summary/resource hosts/post-login, selector maps,

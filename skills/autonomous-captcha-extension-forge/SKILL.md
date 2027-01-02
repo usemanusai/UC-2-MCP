@@ -139,11 +139,15 @@ Design the complete extension before implementation:
 - **Storage:** versioned storage schema in `chrome.storage.local`; document
   keys used for target host/path, auto-solve/driver mode, solver parameters,
   and status; validate and migrate stored values.
-- **Solver pipeline:** detect widget and challenge family; capture required
-  images/DOM/geometry; compute solution; execute interaction or publish target
-  geometry for the external driver; read token/verify response; verify success
-  signal; refresh/retry ambiguous/rejected instances; clean up observers and
-  timers.
+- **Solver pipeline:** detect widget, challenge family, and
+  `challenge_stage` (page challenge, inline form CAPTCHA, or post-submit
+  challenge); capture required images/DOM/geometry; compute solution; execute
+  interaction or publish target geometry for the external driver; report
+  submit ownership (`submitted: true` only when the extension clicked the
+  form submit control, `false` when it only filled an answer field); read
+  token/verify response; distinguish empty OCR reading, misread/rejection
+  text, wrong answer, and expired instance; verify success signal;
+  refresh/retry ambiguous/rejected instances; clean up observers and timers.
 - **Host scoping:** match the observed challenge host patterns and reject
   activation outside configured target host/path.
 - **Security:** no remote code, no secret storage, no credential access, no
@@ -176,11 +180,16 @@ Implement complete solver logic for the observed family:
    pointer path via UC-2 external driver when supported, extension pointer
    events with human-shaped motion, or page-native submit path.
 5. Read the real verify response/token/verdict code; distinguish success,
-   wrong answer, risk block, expired instance, and infrastructure error.
-6. Refresh/reinitialize only when policy requires; avoid infinite loops.
-7. Expose status through the agreed status element/storage/message channel so
-   UC-2-MCP can read target/handle/verdict state.
-8. Clean up observers, timers, listeners, and injected nodes on completion or
+   wrong answer, empty OCR reading, OCR rejection text, risk block, expired
+   instance, and infrastructure error.
+6. Report `submitted` on the final solver step and expose whether the solver
+   filled only or clicked submit, so the route can click submit when needed.
+7. Refresh/reinitialize only when policy requires; avoid infinite loops, and
+   surface `retry_text` markers plus empty-reading outcomes so the route can
+   reload the form for a fresh challenge.
+8. Expose status through the agreed status element/storage/message channel so
+   UC-2-MCP can read target/handle/verdict/challenge-stage state.
+9. Clean up observers, timers, listeners, and injected nodes on completion or
    unload.
 
 ## Phase 4 - Build and test against real challenge evidence
@@ -199,14 +208,17 @@ Implement complete solver logic for the observed family:
      `mcp_uc_screenshot`;
    - activate the solver through `mcp_uc_resolve_challenge` with the matching
      capability and inspect the solver path, verdict/codes, token/widget state,
-     and post-challenge page;
-   - capture post-solve evidence and `mcp_uc_export_telemetry`;
-   - repeat enough real attempts to prove determinism, refresh/retry behavior,
-     and failure classification.
+     `submitted` flag, and post-challenge page;
+   - capture post-solve evidence (including `challenge_stage`) and
+     `mcp_uc_export_telemetry`;
+   - repeat enough real attempts to prove determinism, fill-only vs
+     fill-and-submit behavior, empty-reading/rejection retry behavior, and
+     failure classification.
 5. Verify no console errors, service worker errors, missing resources,
    permission errors, storage errors, or leaked listeners/timers remain.
 6. Record real metrics: load success, activation success, solve/verified rate,
-   verdict-code accuracy, retry/refresh behavior, latency, and failure classes.
+   verdict-code accuracy, submit-ownership accuracy, empty-reading/rejection
+   retry behavior, latency, and failure classes.
 
 ## Phase 5 - Package and version
 

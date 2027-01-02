@@ -149,7 +149,7 @@ impl UcMcpServer {
 
     #[tool(
         name = "mcp_uc_locate_element",
-        description = "Locates target HTML elements using UC-2's four-tier resolver: explicit selector, 9,936-selector heuristic corpus, DOM tree search, then the REA extension's live selector map."
+        description = "Locates target HTML elements using UC-2's four-tier resolver: explicit selector, 9,936-selector heuristic corpus, DOM tree search, then the REA extension's live selector map. When explicit_selector is supplied, strict_explicit (default true) rejects a lower-tier fallback with resolved=false, fallback=true, requested_selector, and fallback_selector instead of silently accepting a different element; set strict_explicit=false to keep the fallback resolved with the same metadata."
     )]
     async fn locate_element(
         &self,
@@ -266,7 +266,7 @@ impl UcMcpServer {
 
     #[tool(
         name = "mcp_uc_capture_page_evidence",
-        description = "Asks the REA capture extension for the current page's login-form selectors (six strategies per field) and its passive anti-bot verdict, returning both as one evidence record. Set include_snapshot for innerHTML/outerHTML, visible text, every form, storage key names, resource hosts, and a post-login read. Set include_har/include_api/include_openapi for the redacted CDP network capture: HAR 1.2 with headers, cookies, timings, and bodies, inferred API endpoint schemas, and an OpenAPI 3.1 document. Never fills a field and never exposes a cookie, token, or storage value."
+        description = "Asks the REA capture extension for the current page's login-form selectors (six strategies per field) and its passive anti-bot verdict, returning both as one evidence record. challenge_stage classifies where a challenge sits: clear, page_challenge, inline_form_captcha, inline_or_page_challenge, or challenge, with recommended_action and the matched categories; blocked_page reports title/challenge-summary block markers as a diagnostic for egress or risk blocks. Set include_snapshot for innerHTML/outerHTML, visible text, every form, storage key names, resource hosts, and a post-login read. Set include_har/include_api/include_openapi for the redacted CDP network capture: HAR 1.2 with headers, cookies, timings, and bodies, inferred API endpoint schemas, and an OpenAPI 3.1 document. Never fills a field and never exposes a cookie, token, or storage value."
     )]
     async fn capture_page_evidence(
         &self,

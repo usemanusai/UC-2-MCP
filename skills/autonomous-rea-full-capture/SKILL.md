@@ -148,6 +148,8 @@ unavailable.
 | Login form capture (`login_form`) | `url`, `title`, `capturedAt`, `username`, `password`, `submit`, and `fields[]`: `role`, `tag`, `inputType`, `name`, `autocomplete`, `canonicalCss`, `ariaSelector`, `xpath`, `playwrightLocator`, `textSelector`, `shadowHostChain`, `isUniqueMatch`, `visible`. |
 | Live selector map (`live_map`) | `url`, `title`, `age_ms`, `stale`, `total_elements`, `unique_selectors`, `shadow_roots_pierced`, `iframes_pierced`, and `selectors[]`: `role`, `tag`, `inputType`, `name`, `accessibleName`, `canonicalCss`, `ariaSelector`, `xpath`, `playwrightLocator`, `textSelector`, `isUniqueMatch`, `visible`. When unavailable record `live_map: null`, `live_map_source: unavailable`, and `live_map_error`. |
 | Passive anti-bot verdict (`challenge`) | `url`, `challenge_present`, `has_blocking_challenge`, `requires_human_intervention`, `categories`, `vendors`, `token_populated_count`, `summary`, `scanned_at`. |
+| Challenge stage (`challenge_stage`) | `stage` (`clear`, `page_challenge`, `inline_form_captcha`, `inline_or_page_challenge`, `challenge`), `recommended_action`, `note`, `inline_captcha`, `has_login_form`, `blocking`, `requires_human_intervention`, `categories`, `inline_categories`, `page_categories`. |
+| Blocked-page diagnostic (`blocked_page`) | `suspected`, `signals[]`, `recommended_action`, `sources_examined`; diagnostic markers from the title and challenge summary that a route combines with `blocked_text` before classifying an egress/risk block. |
 | HTML capture (`snapshot.html`) | `innerHTML` (`documentElement.innerHTML`), `outerHTML` (`documentElement.outerHTML`), `innerHTMLLength`, `outerHTMLLength`, `truncated`, `sha256`. |
 | Visible text (`snapshot.text`) | `innerText`, `innerTextLength`, `textContentLength`, `truncated`. |
 | Page metadata (`snapshot`) | `url`, `title`, `ready_state`, `captured_at`, `in_scope`. |
@@ -175,7 +177,7 @@ network artifacts are produced natively by `mcp_uc_capture_network` (or the
 | API/OpenAPI | The complete `api` and `openapi` documents from `mcp_uc_capture_network` / `mcp_uc_capture_page_evidence`: discovered endpoints and methods, path templates with `{id}` parameters, query/header/body parameters and inferred schemas, response status codes and schemas, auth scheme names (never secret values), GraphQL operations and variables (redacted), WebSocket handshake/frames, EventSource messages, and OpenAPI 3.1 `paths`, `components.securitySchemes`, `servers`, `x-websockets`, and `x-event-sources`. |
 | Selector corpus | All six selector strategies per field: canonical CSS, WAI-ARIA role+name, absolute XPath, Playwright locator, text selector, and shadow-host chain, plus uniqueness/visibility metadata for every field and live-map record. |
 | DOM/storage | Complete HTML/innerHTML/outerHTML, visible text, forms, meta, links, scripts, frames, storage keys/sizes/availability, cookie names, DOM shape, resource hosts, and post-login verdict. |
-| Passive anti-bot | Complete challenge verdict fields, categories, vendors, blocking/requires-human flags, token-populated count, summary, and scan timestamp. |
+| Passive anti-bot | Complete challenge verdict fields, categories, vendors, blocking/requires-human flags, token-populated count, summary, and scan timestamp, plus `challenge_stage` and `blocked_page` diagnostics. |
 | Accessibility/visual | Full accessibility node graph, viewport screenshot, full-page screenshot, and before/after captures for interactions and challenges. |
 | Interaction/telemetry | Action sequence, selector/tier, coordinates, timing, resulting URL/state, success/failure, challenge solver path/verdict/codes/hints, telemetry JSON/CSV, and navigation graph edges. |
 
@@ -257,7 +259,9 @@ The exported bundle must contain:
 | REA suite missing or not loaded | Repair via `mcp_uc_seed_session`/solver registry/extension dir; verify before capture; record exact blocker if unresolvable. |
 | REA bridge fallback to `dom-probe` | Record `solver: dom-probe` and `fallback_reason`; mark REA-only live selector map unavailable; do not fabricate it. |
 | Authentication fails | Record auth outcome and evidence; capture only reachable public states; do not invent logged-in pages. |
-| Challenge blocks navigation | Capture challenge evidence and resolution result; if unresolved, record blocker and unvisited states. |
+| Challenge blocks navigation | Capture challenge evidence including `challenge_stage` and resolution result; if unresolved, record blocker and unvisited states. Treat `inline_form_captcha` as a form step, not a page blocker. |
+| Blocked-page or egress-rejection signals | Record `blocked_page` signals and title/summary, stop before credential submit, classify egress/risk block, and capture only public states. |
+| Marketing homepage mistaken for authenticated state | Require multi-signal post-login verification on the official domain; do not mark a logged-out `Log in`/`Sign up` page as logged-in. |
 | Page never stabilizes | Re-capture with waits; record timeout/dynamic-state reason and screenshot; do not mark complete. |
 | Navigation link/control missing | Re-read accessibility tree/snapshot; try alternative selector tiers; record unreachable state with reason. |
 | Telemetry export fails | Retry; record failure path; keep raw tool outputs; do not omit telemetry silently. |
@@ -275,11 +279,12 @@ Capture is complete only when:
 - every reachable state in scope, including logged-in pages, has a capture
   record with required fields or an explicit unavailable reason;
 - every state has login-form/live-selector evidence, passive anti-bot
-  verdict, full snapshot (`html` with `innerHTML`/`outerHTML`/lengths/hash/
-  truncation, text with lengths/truncation, forms, meta, links, scripts,
-  frames, storage keys/sizes, cookie names, DOM summary, resource hosts,
-  post-login verdict), accessibility tree, viewport screenshot, and full-page
-  screenshot where applicable;
+  verdict with `challenge_stage` and `blocked_page` diagnostics, full snapshot
+  (`html` with `innerHTML`/`outerHTML`/lengths/hash/truncation, text with
+  lengths/truncation, forms, meta, links, scripts, frames, storage keys/sizes,
+  cookie names, DOM summary, resource hosts, post-login verdict),
+  accessibility tree, viewport screenshot, and full-page screenshot where
+  applicable;
 - every state includes all full-spectrum artifacts at that state (native HAR
   1.2, API/OpenAPI/GraphQL/WebSocket/SSE, selector corpus, storage/DOM, passive
   anti-bot) or an explicit unavailable record with extension version and

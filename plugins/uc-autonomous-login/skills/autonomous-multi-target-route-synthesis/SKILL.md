@@ -39,6 +39,12 @@ supply, missing authorization, or an irreversible action requiring approval.
   tokens, or full credential lines. Redact before writing evidence.
 - Verify with real tool results and artifacts. Never claim a route works
   without a canary run and its evidence.
+- Verify every explicit selector with `strict_explicit: true`; treat a
+  fallback as a failed step and try the next candidate, never as the named
+  element.
+- Verify success on the official domain with multiple independent signals and
+  explicit failure markers; never treat a logged-out marketing homepage's
+  `Log in`/`Sign up`/`account_circle Login` links as login success.
 - Close every browser session you open with `mcp_uc_browser_close`.
 
 ## Inputs
@@ -69,10 +75,10 @@ Use these exact tools; do not invent wrapper names.
 | `mcp_uc_browser_launch` | Launch an isolated browser with a per-profile fingerprint, proxy, and CDP session. |
 | `mcp_uc_browser_stealth` | Apply fingerprint stealth after challenge observation when patches are needed. |
 | `mcp_uc_navigate` | Move through the entry URL, login page, redirects, and post-login pages. |
-| `mcp_uc_capture_page_evidence` | Capture REA selectors, passive anti-bot verdict, page snapshot, forms, storage keys, resource hosts, post-login verdict, and optional HAR/API/OpenAPI artifacts. |
+| `mcp_uc_capture_page_evidence` | Capture REA selectors, passive anti-bot verdict with `challenge_stage` and `blocked_page`, page snapshot, forms, storage keys, resource hosts, post-login verdict, and optional HAR/API/OpenAPI artifacts. |
 | `mcp_uc_capture_network` | Capture redacted HAR 1.2, API endpoint/schema inventory, and OpenAPI 3.1 for the target. |
 | `mcp_uc_extract_accessibility_tree` | Read the page structure when selectors or iframe boundaries are unclear. |
-| `mcp_uc_locate_element` | Resolve selectors across the four-tier resolver and iframe paths. |
+| `mcp_uc_locate_element` | Resolve selectors across the four-tier resolver and iframe paths with `strict_explicit: true`; inspect `fallback`/`requested_selector`/`fallback_selector` on mismatch. |
 | `mcp_uc_interact_human` | Type, click, scroll, and submit with human-shaped cursor and keystroke dynamics. |
 | `mcp_uc_resolve_challenge` | Solve or attempt the active challenge; inspect the returned path, verdict, and hint. |
 | `mcp_uc_screenshot` | Capture visual proof of the login page, challenge state, and post-login state. |
@@ -140,13 +146,14 @@ For each target, with an isolated profile and egress:
 6. `mcp_uc_capture_page_evidence` with `include_snapshot: true`,
    `include_html: true`, `include_text: true`, `include_har: true`,
    `include_api: true`, and `include_openapi: true`; collect the complete REA
-   inventory (login-form/live selectors, anti-bot verdict, HTML/innerHTML/
-   outerHTML/lengths/hash/truncation, text/lengths/truncation, forms, meta,
-   links, scripts, frames, storage keys/sizes, cookie names, DOM summary,
-   resource hosts, post-login verdict) plus native HAR 1.2 and
-   API/OpenAPI/GraphQL/WebSocket/SSE artifacts.
-7. `mcp_uc_extract_accessibility_tree` and `mcp_uc_locate_element` where the
-   evidence record is ambiguous or the form is inside a frame.
+   inventory (login-form/live selectors, anti-bot verdict, `challenge_stage`,
+   `blocked_page`, HTML/innerHTML/outerHTML/lengths/hash/truncation,
+   text/lengths/truncation, forms, meta, links, scripts, frames, storage
+   keys/sizes, cookie names, DOM summary, resource hosts, post-login verdict)
+   plus native HAR 1.2 and API/OpenAPI/GraphQL/WebSocket/SSE artifacts.
+7. `mcp_uc_extract_accessibility_tree` and `mcp_uc_locate_element` with
+   `strict_explicit: true` where the evidence record is ambiguous, the form is
+   inside a frame, or a pre-step gate needs ordered candidate selectors.
 8. `mcp_uc_screenshot` to bind a viewport/full-page visual baseline as part of
    the complete REA bundle, never as the only artifact.
 
@@ -166,12 +173,23 @@ configuration, interaction/timing profile, and unknowns that require
 Emit a route spec that contains, at minimum:
 
 - target set and template/override relationship;
-- entry URL and redirect rules;
-- login steps with ordered actions and selector tiers;
-- challenge policy (detect, solve, verify, retry, refresh, cooldown);
+- entry URL, official login domain(s), and redirect rules;
+- ordered pre-step gates (age/consent/region/cookie) with candidate selector
+  lists, optional flags, and per-step waits;
+- login steps with ordered actions and selector tiers, strict explicit
+  selector verification, and frame paths;
+- challenge policy with `challenge_stage` branches: page challenge before the
+  form, inline form CAPTCHA before submit, post-submit challenge, solver
+  submit ownership, OCR no-reading/misread reload and `retry_text` markers,
+  attempts, verify, retry, refresh, cooldown;
 - timing, mouse, typing, and timeout profile;
 - identity/isolation profile and egress binding;
-- success predicate (URL/title/visible text/selector/API state);
+- blocked-page markers (`blocked_text` plus `blocked_page` evidence signals)
+  that classify an egress/risk block before credential submit;
+- multi-signal success predicate (official domain/URL/title/visible
+  text/authenticated selector/storage/API state) with `failure_url_contains`
+  and `failure_text` markers, including localized rejection banners and
+  logged-out marketing-homepage false-positive guards;
 - optional post-login objective contract;
 - evidence and delivery requirements;
 - failure taxonomy and recovery rules;
@@ -219,6 +237,12 @@ unsupported-by-policy, or blocked by a specific external dependency.
   "route_id": "route-<domain>-v1",
   "targets": ["example.com", "shop.example.com"],
   "entry_url": "https://example.com/login",
+  "official_domains": ["example.com"],
+  "blocked_text": ["access denied", "request blocked", "too many requests"],
+  "strict_explicit": true,
+  "pre_steps": [
+    {"description": "dismiss consent gate", "selector": ["#consent-accept", "button.accept"], "optional": true, "wait_secs": 1.5}
+  ],
   "steps": [
     {"action": "navigate", "url": "https://example.com/login"},
     {"action": "type", "selector_tiers": ["#email", "input[name=email]"]},
@@ -226,14 +250,27 @@ unsupported-by-policy, or blocked by a specific external dependency.
     {"action": "click", "selector_tiers": ["button[type=submit]"]}
   ],
   "challenge_policy": {
-    "detect": ["slider", "image_grid", "managed", "turnstile"],
+    "detect": ["slider", "image_grid", "managed", "turnstile", "image_text"],
+    "page_challenge": {"challenge_type": "interactive_challenge", "captcha_kind": "turnstile", "resolution": "auto"},
+    "pre_submit_captcha": {
+      "challenge_type": "custom_image",
+      "captcha_kind": "image_text",
+      "attempts": 2,
+      "retry_text": ["incorrect", "invalid", "captcha was incorrect"],
+      "on_no_reading": "reload_and_retry",
+      "submit_if_solver_did_not": true
+    },
+    "post_submit_challenge": {"challenge_type": "standard_verification", "captcha_kind": "hcaptcha"},
     "solve_with": ["mcp_uc_resolve_challenge"],
     "max_attempts": 2,
     "on_fail": "refresh_or_rotate"
   },
   "success_predicate": {
-    "url_not_contains": "/login",
-    "any_of": [{"selector": "[data-testid=dashboard]"}, {"text": "Sign out"}]
+    "official_domain_only": true,
+    "failure_url_contains": ["/login", "/signin"],
+    "failure_text": ["invalid credentials", "captcha was incorrect"],
+    "any_of": [{"selector": "[data-testid=dashboard]"}, {"text": "Sign out"}],
+    "min_signals": 2
   },
   "identity": {"isolation": "per-account", "fingerprint": "per-profile", "egress": "configured"},
   "evidence": ["login_form", "live_map", "challenge_verdict", "html", "innerHTML", "outerHTML", "visible_text", "forms", "meta", "links", "scripts", "frames", "storage", "cookie_names", "dom_summary", "resource_hosts", "post_login", "har", "api_openapi", "accessibility_tree", "screenshot", "telemetry"],
@@ -247,10 +284,14 @@ Adapt field names to the project's conventions; preserve the semantics.
 
 | Class | Signal | Autonomous response |
 | :--- | :--- | :--- |
-| `selector_drift` | `mcp_uc_locate_element` or `mcp_uc_interact_human` cannot resolve a step | Re-read evidence/accessibility tree, add selector tier, retry canary. |
+| `selector_drift` | `mcp_uc_locate_element` returns `resolved: false`/`fallback: true` under strict explicit mode or cannot resolve a step | Re-read evidence/accessibility tree, fix the explicit selector or add an ordered candidate tier, retry canary. |
 | `challenge_unsolved` | `mcp_uc_resolve_challenge` returns unresolved or unknown family | Hand to `autonomous-challenge-forge`; refresh/retry within cap; never fake success. |
-| `credential_rejected` | Challenge solved, page remains on login/error with no challenge blocker | Mark credential rejected; do not change route or rotate identity to retry same bad credential. |
-| `egress_block` | WAF/risk verdict or ASN reputation failure | Apply egress/identity policy and cooldown; retry with a fresh binding if policy allows. |
+| `inline_captcha_misclassified` | `challenge_stage.stage == "inline_form_captcha"` but the route ran a page-challenge solve before typing credentials | Re-capture the form, type credentials first, solve the pre-submit CAPTCHA, then click submit only if the solver did not submit. |
+| `ocr_captcha_failed` | OCR returns no reading or a `retry_text`/rejection marker | Reload the login page for a fresh challenge, retry up to `attempts`, never reuse the same unreadable image. |
+| `credential_rejected` | Challenge solved, official domain shows login/error and a configured `failure_text`/URL marker with no challenge blocker | Mark credential rejected; do not change route or rotate identity to retry same bad credential. |
+| `egress_block` | `blocked_page.suspected`/`blocked_text` marker, WAF/risk verdict, or ASN reputation failure | Apply egress/identity policy and cooldown before any credential submit; retry with a fresh binding if policy allows. |
+| `official_domain_mismatch` | Final URL host is outside `official_domains` or the redirect chain leaves the expected login host | Stop, record the chain, reject lookalike/phishing clones, repair the entry URL or allow-list. |
+| `marketing_false_positive` | Logged-out marketing page shows `Log in`/`Sign up`/`account_circle Login` but lacks authenticated signals | Require multi-signal verification; do not mark success from a marketing header link. |
 | `post_login_mismatch` | Login redirects away but success predicate is not observed | Capture authenticated page; repair predicate or route to objective navigator. |
 | `timeout` | Tool or step exceeds its deadline | Close session, inspect telemetry, adjust timeout/pace, retry as infra failure. |
 | `unsupported` | No solver/capability/policy path exists | Record exact missing capability and hand to capability audit/learning loop. |

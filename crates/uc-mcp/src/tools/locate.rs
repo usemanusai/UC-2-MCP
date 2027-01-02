@@ -84,6 +84,13 @@ pub struct LocateElementArgs {
     /// Tier 1 explicit CSS selector.
     #[serde(default)]
     pub explicit_selector: Option<String>,
+    /// Reject a lower-tier fallback when `explicit_selector` did not resolve.
+    /// Defaults to true so a mismatched explicit selector is reported as
+    /// `resolved: false` with `fallback: true` and the rejected selector instead
+    /// of silently accepting a lookalike match. Set to false to keep the
+    /// fallback resolved and receive the same metadata additively.
+    #[serde(default = "default_true")]
+    pub strict_explicit: bool,
     /// Nested iframe hierarchy the caller expects the element in.
     #[serde(default)]
     pub frame_path: Vec<usize>,
@@ -104,6 +111,67 @@ fn default_locate_timeout() -> u64 {
 
 fn default_true() -> bool {
     true
+}
+
+/// Attach explicit-selector verification metadata to a resolved payload.
+///
+/// Tier 1 returns the requested selector verbatim. Tiers 2-4 can resolve a
+/// different selector; when an explicit selector was requested and strict mode
+/// is on, that fallback is reported as unresolved so a caller never types into
+/// or clicks an element it did not name. In permissive mode the fallback stays
+/// resolved and the requested/fallback pair is attached for diagnostics.
+fn enforce_explicit_selector(
+    mut payload: Value,
+    explicit_selector: Option<&str>,
+    strict: bool,
+) -> Value {
+    let Some(requested) = explicit_selector
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return payload;
+    };
+    let Some(map) = payload.as_object_mut() else {
+        return payload;
+    };
+    if map.get("resolved").and_then(Value::as_bool) != Some(true) {
+        return payload;
+    }
+    let resolved_selector = map
+        .get("detail")
+        .and_then(|detail| detail.get("selector"))
+        .and_then(Value::as_str)
+        .or_else(|| map.get("selector").and_then(Value::as_str))
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if resolved_selector == requested {
+        return payload;
+    }
+
+    let tier = map.get("tier").cloned().unwrap_or(Value::Null);
+    let tier_name = map.get("tier_name").cloned().unwrap_or(Value::Null);
+    map.insert("requested_selector".to_string(), json!(requested));
+    map.insert("fallback_selector".to_string(), json!(resolved_selector));
+    map.insert("fallback".to_string(), json!(true));
+    map.insert("strict_explicit".to_string(), json!(strict));
+    if strict {
+        map.insert("resolved".to_string(), json!(false));
+        map.insert("rejected_selector".to_string(), json!(resolved_selector));
+        map.insert(
+            "error".to_string(),
+            json!("explicit selector did not resolve; fallback rejected by strict_explicit"),
+        );
+        if let Some(attempts) = map.get_mut("attempts").and_then(Value::as_array_mut) {
+            attempts.push(json!({
+                "tier": tier,
+                "tier_name": tier_name,
+                "selector": resolved_selector,
+                "error": "explicit selector did not resolve; fallback rejected by strict_explicit",
+            }));
+        }
+    }
+    payload
 }
 
 /// Arguments for `mcp_uc_extract_accessibility_tree`.
@@ -267,14 +335,14 @@ pub async fn locate_element(state: &ServerState, args: LocateElementArgs) -> Too
 
     let timeout = Duration::from_secs(args.timeout_secs.max(1));
     let mut attempts: Vec<Value> = Vec::new();
-
-    // Tier 1: explicit selector.
-    if let Some(selector) = args
+    let explicit_selector = args
         .explicit_selector
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
+        .filter(|value| !value.is_empty());
+
+    // Tier 1: explicit selector.
+    if let Some(selector) = explicit_selector {
         let located = if args.frame_path.is_empty() {
             match find_verified_in_any_frame(&mut session.cdp, selector, element_type_name).await {
                 Some(located) => Ok(located),
@@ -305,16 +373,20 @@ pub async fn locate_element(state: &ServerState, args: LocateElementArgs) -> Too
         match located {
             Ok(located) => {
                 let detail = describe(&mut session.cdp, &located, args.verify_render).await;
-                return Ok(json!({
-                    "session_id": session.id,
-                    "tier": 1,
-                    "tier_name": "explicit_selector",
-                    "resolved": true,
-                    "element_type": element_type_name,
-                    "requested_frame_path": args.frame_path,
-                    "detail": detail,
-                    "attempts": attempts,
-                }));
+                return Ok(enforce_explicit_selector(
+                    json!({
+                        "session_id": session.id,
+                        "tier": 1,
+                        "tier_name": "explicit_selector",
+                        "resolved": true,
+                        "element_type": element_type_name,
+                        "requested_frame_path": args.frame_path,
+                        "detail": detail,
+                        "attempts": attempts,
+                    }),
+                    explicit_selector,
+                    args.strict_explicit,
+                ));
             }
             Err(error) => attempts.push(json!({
                 "tier": 1,
@@ -337,18 +409,22 @@ pub async fn locate_element(state: &ServerState, args: LocateElementArgs) -> Too
                 };
                 if let Some(located) = located {
                     let detail = describe(&mut session.cdp, &located, args.verify_render).await;
-                    return Ok(json!({
-                        "session_id": session.id,
-                        "tier": 2,
-                        "tier_name": "heuristic_corpus",
-                        "resolved": true,
-                        "element_type": element_type_name,
-                        "field": field.key(),
-                        "corpus": corpus_counts(),
-                        "requested_frame_path": args.frame_path,
-                        "detail": detail,
-                        "attempts": attempts,
-                    }));
+                    return Ok(enforce_explicit_selector(
+                        json!({
+                            "session_id": session.id,
+                            "tier": 2,
+                            "tier_name": "heuristic_corpus",
+                            "resolved": true,
+                            "element_type": element_type_name,
+                            "field": field.key(),
+                            "corpus": corpus_counts(),
+                            "requested_frame_path": args.frame_path,
+                            "detail": detail,
+                            "attempts": attempts,
+                        }),
+                        explicit_selector,
+                        args.strict_explicit,
+                    ));
                 }
                 attempts.push(json!({
                     "tier": 2,
@@ -392,24 +468,28 @@ pub async fn locate_element(state: &ServerState, args: LocateElementArgs) -> Too
     match resolved {
         Some((located, rank)) => {
             let detail = describe(&mut session.cdp, &located, args.verify_render).await;
-            Ok(json!({
-                "session_id": session.id,
-                "tier": 3,
-                "tier_name": "dom_tree_search",
-                "resolved": true,
-                "element_type": element_type_name,
-                "stability_rank": rank,
-                "dom_elements_examined": elements.len(),
-                "candidates_considered": candidates.len(),
-                "scored_selectors": {
-                    "username": scored.username,
-                    "password": scored.password,
-                    "submit": scored.submit,
-                },
-                "requested_frame_path": args.frame_path,
-                "detail": detail,
-                "attempts": attempts,
-            }))
+            Ok(enforce_explicit_selector(
+                json!({
+                    "session_id": session.id,
+                    "tier": 3,
+                    "tier_name": "dom_tree_search",
+                    "resolved": true,
+                    "element_type": element_type_name,
+                    "stability_rank": rank,
+                    "dom_elements_examined": elements.len(),
+                    "candidates_considered": candidates.len(),
+                    "scored_selectors": {
+                        "username": scored.username,
+                        "password": scored.password,
+                        "submit": scored.submit,
+                    },
+                    "requested_frame_path": args.frame_path,
+                    "detail": detail,
+                    "attempts": attempts,
+                }),
+                explicit_selector,
+                args.strict_explicit,
+            ))
         }
         None => {
             // Tier 4: the REA extension's live selector map.
@@ -457,35 +537,39 @@ pub async fn locate_element(state: &ServerState, args: LocateElementArgs) -> Too
                             let selector = located.selector.clone();
                             let detail =
                                 describe(&mut session.cdp, &located, args.verify_render).await;
-                            Ok(json!({
-                                "session_id": session.id,
-                                "tier": 4,
-                                "tier_name": "rea_live_selectors",
-                                "resolved": true,
-                                "element_type": element_type_name,
-                                "field": wanted.map(|role| role.as_str()),
-                                "selector": selector,
-                                "selector_strategies": {
-                                    "canonical_css": record.canonical_css,
-                                    "aria": record.aria_selector,
-                                    "xpath": record.xpath,
-                                    "playwright": record.playwright_locator,
-                                    "text": record.text_selector,
-                                },
-                                "live_map": {
-                                    "url": snapshot.url,
-                                    "age_ms": snapshot.age_ms,
-                                    "stale": snapshot.stale,
-                                    "total_elements": snapshot.total_elements,
-                                    "unique_selectors": snapshot.unique_selectors,
-                                    "shadow_roots_pierced": snapshot.shadow_roots_pierced,
-                                    "iframes_pierced": snapshot.iframes_pierced,
-                                },
-                                "live_candidates_considered": considered,
-                                "requested_frame_path": args.frame_path,
-                                "detail": detail,
-                                "attempts": attempts,
-                            }))
+                            Ok(enforce_explicit_selector(
+                                json!({
+                                    "session_id": session.id,
+                                    "tier": 4,
+                                    "tier_name": "rea_live_selectors",
+                                    "resolved": true,
+                                    "element_type": element_type_name,
+                                    "field": wanted.map(|role| role.as_str()),
+                                    "selector": selector,
+                                    "selector_strategies": {
+                                        "canonical_css": record.canonical_css,
+                                        "aria": record.aria_selector,
+                                        "xpath": record.xpath,
+                                        "playwright": record.playwright_locator,
+                                        "text": record.text_selector,
+                                    },
+                                    "live_map": {
+                                        "url": snapshot.url,
+                                        "age_ms": snapshot.age_ms,
+                                        "stale": snapshot.stale,
+                                        "total_elements": snapshot.total_elements,
+                                        "unique_selectors": snapshot.unique_selectors,
+                                        "shadow_roots_pierced": snapshot.shadow_roots_pierced,
+                                        "iframes_pierced": snapshot.iframes_pierced,
+                                    },
+                                    "live_candidates_considered": considered,
+                                    "requested_frame_path": args.frame_path,
+                                    "detail": detail,
+                                    "attempts": attempts,
+                                }),
+                                explicit_selector,
+                                args.strict_explicit,
+                            ))
                         }
                         None => {
                             attempts.push(json!({
@@ -739,5 +823,76 @@ mod tests {
         assert_eq!(ElementType::ActionButton.as_str(), "action_button");
         assert_eq!(ElementType::NavigationLink.as_str(), "navigation_link");
         assert_eq!(ElementType::CustomElement.as_str(), "custom_element");
+    }
+
+    #[test]
+    fn locate_arguments_default_to_strict_explicit() {
+        let args: LocateElementArgs =
+            serde_json::from_value(json!({"element_type": "input_field"})).expect("defaults");
+        assert!(args.strict_explicit);
+        assert!(args.verify_render);
+        let permissive: LocateElementArgs = serde_json::from_value(json!({
+            "element_type": "input_field",
+            "explicit_selector": "#email",
+            "strict_explicit": false
+        }))
+        .expect("permissive");
+        assert!(!permissive.strict_explicit);
+    }
+
+    #[test]
+    fn matching_explicit_selector_is_unchanged() {
+        let payload = json!({
+            "resolved": true,
+            "tier": 1,
+            "tier_name": "explicit_selector",
+            "detail": {"selector": "#email"},
+            "attempts": [],
+        });
+        let guarded = enforce_explicit_selector(payload.clone(), Some(" #email "), true);
+        assert_eq!(guarded, payload);
+    }
+
+    #[test]
+    fn strict_explicit_rejects_a_fallback_selector() {
+        let payload = json!({
+            "resolved": true,
+            "tier": 2,
+            "tier_name": "heuristic_corpus",
+            "detail": {"selector": "input[name=\"email\"]"},
+            "attempts": [],
+        });
+        let guarded = enforce_explicit_selector(payload, Some("#missing-email"), true);
+        assert_eq!(guarded["resolved"], json!(false));
+        assert_eq!(guarded["fallback"], json!(true));
+        assert_eq!(guarded["strict_explicit"], json!(true));
+        assert_eq!(guarded["requested_selector"], json!("#missing-email"));
+        assert_eq!(guarded["fallback_selector"], json!("input[name=\"email\"]"));
+        assert_eq!(guarded["rejected_selector"], json!("input[name=\"email\"]"));
+        assert_eq!(guarded["attempts"].as_array().map(Vec::len), Some(1));
+        assert!(guarded["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("strict_explicit")));
+    }
+
+    #[test]
+    fn permissive_explicit_reports_the_fallback_and_keeps_resolution() {
+        let payload = json!({
+            "resolved": true,
+            "tier": 4,
+            "tier_name": "rea_live_selectors",
+            "detail": {"selector": "button[type=\"submit\"]"},
+            "attempts": [],
+        });
+        let guarded = enforce_explicit_selector(payload, Some("#missing-submit"), false);
+        assert_eq!(guarded["resolved"], json!(true));
+        assert_eq!(guarded["fallback"], json!(true));
+        assert_eq!(guarded["strict_explicit"], json!(false));
+        assert_eq!(guarded["requested_selector"], json!("#missing-submit"));
+        assert_eq!(
+            guarded["fallback_selector"],
+            json!("button[type=\"submit\"]")
+        );
+        assert_eq!(guarded["attempts"].as_array().map(Vec::len), Some(0));
     }
 }

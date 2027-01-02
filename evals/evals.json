@@ -354,6 +354,31 @@
         "Uses real challenge evidence and real Chrome loading",
         "Does not finalize until catalog and live checks pass"
       ]
+    },
+    {
+      "id": 32,
+      "prompt": "A login route silently clicks a lower-tier fallback when its explicit selector is missing, solves an inline text CAPTCHA as if it were a page challenge, and keeps retrying the same unreadable image; harden the route with UC-2-MCP's strict selector verification, challenge-stage handling, OCR reload/retry_text semantics, solver submit ownership, and multi-signal official-domain verification.",
+      "expected_skill": "autonomous-full-login-route",
+      "expected_output": "A hardened login route that rejects fallback selectors under strict_explicit, branches on challenge_stage, types credentials before an inline form CAPTCHA, reloads for a fresh challenge on OCR no-reading/rejection, clicks submit only when the solver did not, and proves success with multiple signals on the official domain.",
+      "expectations": [
+        "Uses mcp_uc_locate_element with strict_explicit true and treats fallback: true as unresolved",
+        "Reads challenge_stage and does not treat inline_form_captcha as a page challenge",
+        "Reloads and retries up to the attempt cap on OCR no-reading or retry_text rejection markers",
+        "Checks the solver's submitted flag and clicks submit only when the solver did not",
+        "Requires multi-signal post-login verification and rejects localized failure_text markers"
+      ]
+    },
+    {
+      "id": 33,
+      "prompt": "A target returns an access-denied block page, and after a later attempt the route lands on a logged-out marketing homepage that still contains Log in, Sign up, and account_circle Login links; classify the block, rotate egress, and prove whether login actually succeeded without false positives.",
+      "expected_skill": "autonomous-self-healing-route",
+      "expected_output": "A diagnosis that uses blocked_page/blocked_text signals to classify the egress block, rotates egress with cooldown, and refuses to mark the marketing homepage as authenticated without multi-signal proof on the official domain.",
+      "expectations": [
+        "Checks mcp_uc_capture_page_evidence blocked_page signals and configured blocked_text before credential submit",
+        "Rotates egress with cooldown and a fresh profile rather than hammering the target",
+        "Does not treat Log in, Sign up, or account_circle Login links as authenticated proof",
+        "Verifies the official domain and multiple independent post-login signals"
+      ]
     }
   ]
 }

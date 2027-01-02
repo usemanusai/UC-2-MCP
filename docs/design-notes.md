@@ -47,6 +47,52 @@ never read, only names and sizes - because a snapshot lands in an evidence row.
 The post-login verdict is a heuristic that lists the signals it fired on, so a
 caller can disagree with it instead of trusting it blindly.
 
+## Explicit-selector strictness, challenge stages, and blocked-page signals
+
+Three live-tested route failures shaped the current tool contract without
+changing the default happy path:
+
+- **An explicit selector is a promise.** The four-tier locator can recover
+  from a missing selector by falling back to the corpus, DOM search, or live
+  map, which is useful when a caller has no selector and dangerous when a
+  caller names one. `mcp_uc_locate_element` therefore takes `strict_explicit`
+  (default `true`). When `explicit_selector` does not resolve and a lower tier
+  matches something else, the result keeps the fallback evidence but reports
+  `resolved: false`, `fallback: true`, `requested_selector`,
+  `fallback_selector`, `rejected_selector`, and a rejection entry in
+  `attempts`. Setting `strict_explicit: false` preserves the old resolved
+  fallback and attaches the same metadata, so callers can inspect a fallback
+  without acting on it.
+- **A page challenge and an inline form CAPTCHA are different states.** The
+  extension's passive verdict reports signals for the whole page, so an image
+  or text CAPTCHA embedded in the login form can arrive with the same flags as
+  a Cloudflare/Turnstile interstitial. `mcp_uc_capture_page_evidence` adds
+  `challenge_stage` with `stage` (`clear`, `page_challenge`,
+  `inline_form_captcha`, `inline_or_page_challenge`, or `challenge`),
+  `recommended_action`, matched inline/page categories, blocking and
+  requires-human flags, and whether a login form was captured. Mixed page and
+  inline signals stay on the page-challenge path so a page widget is never
+  skipped. The route skills type credentials before solving an inline CAPTCHA,
+  reload for a fresh challenge when OCR returns no reading or a rejection
+  marker, honor `retry_text` markers, and click submit only when the solver
+  did not already submit.
+- **Block pages are not selector or credential failures.** `blocked_page` in
+  the evidence record reports `suspected`, the matched `signals`,
+  `recommended_action`, and `sources_examined` from the page title and the
+  extension's challenge summary. It is explicitly a diagnostic, not an
+  authoritative verdict: routes combine it with configured `blocked_text` and
+  the login URL before classifying an egress/risk block, rotating egress, and
+  cooling down. The bundled skills also require multi-signal post-login
+  verification on the official domain with `failure_url_contains` and
+  `failure_text` markers (including localized rejection banners), because a
+  logged-out marketing homepage can show `Log in`, `Sign up`, and
+  `account_circle Login` links without authenticating the session.
+
+The challenge-stage, blocked-page, and selector-strictness behavior is covered
+by unit tests in `crates/uc-mcp/src/tools/locate.rs` and
+`crates/uc-mcp/src/tools/evidence.rs`; the route, healing, capture, learning,
+scheduling, and delivery skills encode the matching recovery procedures.
+
 ## Native HAR, API, and OpenAPI capture
 
 The REA capture extension answers four bridge commands (login form, challenge

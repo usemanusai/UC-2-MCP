@@ -183,6 +183,12 @@ function check(name, condition, detail) {
       JSON.stringify(["input_field", "action_button", "navigation_link", "custom_element"]),
     JSON.stringify(locateSchema.properties.element_type.enum)
   );
+  check(
+    "locate schema rejects explicit-selector fallbacks by default",
+    locateSchema.properties.strict_explicit &&
+      locateSchema.properties.strict_explicit.default === true,
+    JSON.stringify(locateSchema.properties.strict_explicit)
+  );
 
   const interactSchema = tools.find((tool) => tool.name === "mcp_uc_interact_human").inputSchema;
   check(
