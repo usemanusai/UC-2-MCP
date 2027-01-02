@@ -1,0 +1,67 @@
+# UC autonomous login skills bundle
+
+A plugin-ready bundle of ten agent-agnostic skills for building, running, and
+repairing automated login routes with the UC-2-MCP server. Each skill is a
+closed-loop procedure that uses UC-2-MCP tools as actuators and live evidence
+as feedback, so an AI coding agent can operate without human review between
+steps.
+
+## Skills
+
+| Skill | Purpose |
+| :--- | :--- |
+| `autonomous-multi-target-route-synthesis` | Build and repair complete login routes for one target or a batch/list of targets. |
+| `autonomous-capability-audit` | Derive fingerprint, stealth, egress, challenge, extension, and interaction requirements from live evidence. |
+| `autonomous-challenge-forge` | Detect unseen/failing challenges, capture evidence, forge/adapt a solver, replay, register, and fall back. |
+| `autonomous-self-healing-route` | Diagnose drift, patch the route minimally, canary it, and roll back on regression. |
+| `autonomous-identity-egress-lattice` | Allocate and verify one unique profile/fingerprint/egress binding per account attempt. |
+| `autonomous-capture-learning-loop` | Turn REA captures and telemetry into a redacted corpus and validate strategy improvements. |
+| `autonomous-objective-navigator` | Reach and verify the post-login business objective and capture proof. |
+| `autonomous-bulk-scheduler` | Run a durable, self-recovering queue with leases, retries, cooldowns, and watchdogs. |
+| `autonomous-evidence-delivery` | Deliver success evidence and failure alerts to approved destinations and verify landing/pins. |
+| `autonomous-credential-intake` | Discover, normalize, deduplicate, validate, and quarantine credentials from configured sources. |
+
+## Use with any AI coding agent
+
+The canonical skill files live at `skills/<name>/SKILL.md` in the repository
+root. This bundle contains synchronized copies under `skills/` so the folder
+can be installed as one plugin.
+
+- **Repository/agent skills:** copy the folders from `skills/` into
+  `.agents/skills/` (or your agent's skills directory), or point the agent at
+  `skills/<name>/SKILL.md` directly.
+- **Capy plugin:** add this repository as a plugin using the folder
+  `plugins/uc-autonomous-login` (Settings → MCP & plugins → Add your own →
+  GitHub repository, or `tools.plugin.save` on the folder). The manifest
+  `plugin.json` exposes the ten skills under the plugin's Skills list.
+- **ARTEX/other skill runners:** copy the desired `skills/<name>/` folders
+  into the runner's skills directory; every skill declares `mcps: uc` and names
+  the exact UC-2-MCP tools it uses.
+
+## Orchestration
+
+The skills compose in loops:
+
+1. `autonomous-credential-intake` feeds the queue.
+2. `autonomous-multi-target-route-synthesis` maps targets and calls
+   `autonomous-capability-audit`, `autonomous-challenge-forge`, and
+   `autonomous-identity-egress-lattice`.
+3. `autonomous-bulk-scheduler` runs the route at scale, using
+   `autonomous-self-healing-route` and `autonomous-objective-navigator` on
+   outcomes.
+4. `autonomous-capture-learning-loop` learns from evidence and feeds validated
+   improvements back.
+5. `autonomous-evidence-delivery` sends verified results/alerts to approved
+   destinations.
+
+## Synchronization
+
+The repository copies under `skills/` are the canonical source. After editing
+a skill, refresh this bundle with:
+
+```sh
+scripts/sync-autonomous-login-bundle.sh
+```
+
+The script copies the ten `SKILL.md` files into this plugin folder and keeps
+the manifest version unchanged unless edited.

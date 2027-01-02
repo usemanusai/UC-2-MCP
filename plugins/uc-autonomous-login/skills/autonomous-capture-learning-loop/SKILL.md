@@ -1,0 +1,185 @@
+---
+name: autonomous-capture-learning-loop
+description: "Use when browser navigation, challenge interactions, REA captures, screenshots, or telemetry should be turned into a provenance-tagged corpus and used to autonomously improve solver and route strategies. Captures, normalizes, redacts, evaluates, promotes only validated improvements, and rolls back regressions."
+mcps: uc
+---
+
+# Autonomous capture learning loop
+
+Convert live UC-2-MCP/REA observations into reusable knowledge and controlled
+strategy improvements. The loop is: capture → normalize/redact → store with
+provenance → extract features → propose strategies → replay/evaluate → live
+canary → promote or quarantine/rollback.
+
+This skill is autonomous but governed: it never rewrites production behavior
+without replay evidence and a canary, and it never learns from secrets or
+unredacted credentials.
+
+## Non-negotiable rules
+
+- Capture only authorized targets and data; respect scope and retention
+  policy.
+- Redact passwords, tokens, cookies, session strings, API keys, and personal
+  identifiers before storage or model use.
+- Every sample carries provenance: target, route/version, timestamp, tool
+  call sequence, outcome, and evidence references.
+- No uncontrolled self-modification: every promoted change has a version,
+  evaluation result, and rollback artifact.
+- Never fabricate a sample or a metric; missing data stays marked missing.
+
+## Inputs
+
+| Input | Source |
+| :--- | :--- |
+| Page captures | `mcp_uc_capture_page_evidence` with snapshot/selectors/verdicts. |
+| Visuals | `mcp_uc_screenshot` (login, challenge states, post-login). |
+| Interaction traces | `mcp_uc_interact_human` calls, timing, paths, results. |
+| Challenge outcomes | `mcp_uc_resolve_challenge` steps, verdicts, hints, solver versions. |
+| Telemetry | `mcp_uc_export_telemetry` (JSON/CSV). |
+| Outcomes | Route reports: success, failure class, attempts, duration. |
+| Policy | Retention, redaction rules, allowed model/solver updates, canary budget. |
+
+## Tool map
+
+| Tool | Learning-loop role |
+| :--- | :--- |
+| `mcp_uc_capture_page_evidence` | Primary structured capture: selectors, snapshot, forms, storage key names, resource hosts, anti-bot verdict, post-login verdict. |
+| `mcp_uc_screenshot` | Visual corpus for layout/challenge/objective states. |
+| `mcp_uc_export_telemetry` | Timing, tool-call records, solver statistics. |
+| `mcp_uc_interact_human` | Human-shaped action traces and outcomes to learn timing/paths. |
+| `mcp_uc_resolve_challenge` | Challenge outcome labels and solver path performance. |
+| `mcp_uc_list_solvers` | Solver capability/version context for evaluation. |
+| `mcp_uc_browser_launch` | Launch isolated replay/canary sessions. |
+| `mcp_uc_navigate` | Replay target flows during evaluation. |
+| `mcp_uc_browser_stealth` | Test stealth-timing strategies in canaries. |
+| `mcp_uc_browser_close` | Close every replay/canary session. |
+
+## Capture schema
+
+Normalize every sample to one schema before storage:
+
+```json
+{
+  "sample_id": "sample-<target>-<timestamp>-<random>",
+  "provenance": {
+    "target": "example.com",
+    "url": "https://example.com/login",
+    "route_id": "route-example-v3",
+    "tool_sequence": ["mcp_uc_navigate", "mcp_uc_capture_page_evidence"],
+    "captured_at": "2027-01-02T00:00:00Z",
+    "outcome": "success|failure|unknown",
+    "failure_class": null,
+    "solver_versions": {},
+    "evidence_paths": []
+  },
+  "page": {
+    "selectors": {},
+    "snapshot_ref": "path-or-hash",
+    "forms": [],
+    "frames": [],
+    "storage_key_names": [],
+    "resource_hosts": [],
+    "verdict": {}
+  },
+  "challenge": {
+    "family": null,
+    "signals": [],
+    "attempts": [],
+    "success_signal": null,
+    "failure_codes": []
+  },
+  "interaction": {
+    "typing": {},
+    "clicks": [],
+    "waits_ms": {},
+    "scroll": {}
+  },
+  "telemetry_ref": "path-or-id",
+  "labels": {}
+}
+```
+
+Redact secrets before writing the sample; keep only key names and references.
+
+## Learning loop
+
+### 1. Capture continuously
+
+- On every route canary/attempt, collect page evidence, screenshots, challenge
+  results, interaction timings, and telemetry.
+- Label outcomes from the route report (login success, credential rejected,
+  challenge failed, egress block, infra timeout, objective reached).
+- Store only samples that meet retention/authorization policy.
+
+### 2. Extract features
+
+Derive reusable features:
+
+- DOM/form signatures and selector stability across runs;
+- frame/iframe structure and modal/overlay patterns;
+- challenge family signatures (visual, widget, verdict codes, token fields);
+- timing distributions for load, click, type, challenge solve, redirect;
+- cursor/scroll/typing profiles correlated with success;
+- solver path success rates by family/host/version;
+- failure signatures that precede drift or risk blocks.
+
+### 3. Propose strategy candidates
+
+Generate candidate adjustments only from evidence, for example:
+
+- selector tier/order changes when a tier fails repeatedly;
+- wait/timeout adjustments from observed latency percentiles;
+- challenge solver choice/order from per-family success rates;
+- stealth timing or host exclusions from risk-block correlations;
+- interaction timing/path adjustments from successful traces;
+- retry/cooldown adjustments from failure clusters.
+
+Each candidate must name the affected route/solver/config, expected metric,
+evidence samples, and rollback plan.
+
+### 4. Evaluate offline
+
+- Replay against captured samples/corpus where possible.
+- Compare baseline vs candidate on success rate, false positives, latency,
+  risk-block rate, and credential-failure classification accuracy.
+- Reject candidates that overfit a single sample or degrade any tracked
+  metric.
+- Quarantine inconclusive candidates for more captures; do not promote them.
+
+### 5. Live canary
+
+Promote a candidate to canary only after offline evaluation passes:
+
+1. Launch an isolated canary with `mcp_uc_browser_launch` and the candidate
+   config.
+2. Run the affected route flow with `mcp_uc_navigate` and challenge/objective
+   tools as needed.
+3. Capture `mcp_uc_capture_page_evidence`, `mcp_uc_screenshot`, and
+   `mcp_uc_export_telemetry`.
+4. Compare against baseline canary on the same target/conditions.
+5. Promote only if canary improves/meets target without regression; otherwise
+   roll back and record the failed experiment.
+
+### 6. Promote, monitor, roll back
+
+- Version every promoted strategy/solver/config change.
+- Keep rollback artifacts and prior versions.
+- Monitor subsequent runs; auto-rollback if success drops below baseline or
+  risk blocks increase.
+- Feed new failures back as samples; never stop capturing after promotion.
+
+## Guardrails
+
+- Cap promoted changes per cycle; one change per experiment where possible.
+- Never use unredacted credentials, cookies, or tokens as training features.
+- Never learn “solve credential rejection” by weakening login checks; label
+  credential rejections separately and keep them out of route-strategy reward.
+- Never modify production solver/extension code without replay + canary.
+- Record provenance for every model/solver/config version.
+
+## Completion criteria
+
+- Corpus schema valid and redacted; provenance present on every sample.
+- Candidate strategies evaluated offline; only validated ones canaried.
+- Promotion/rollback recorded with metrics and version ids.
+- Remaining gaps documented as concrete capability or data needs.
