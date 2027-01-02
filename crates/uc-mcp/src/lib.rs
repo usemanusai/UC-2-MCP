@@ -12,6 +12,7 @@ pub mod config;
 pub mod display;
 pub mod error;
 pub mod frame;
+pub mod network_capture;
 pub mod redact;
 pub mod server;
 pub mod session;
@@ -31,7 +32,7 @@ pub use telemetry::{ExportFormat, ExportReport, TelemetryStore, ToolCallRecord};
 ///
 /// Kept next to the handlers so ARTEX's anti-polling configuration can be
 /// generated from the same list the server advertises.
-pub const TOOL_NAMES: [&str; 15] = [
+pub const TOOL_NAMES: [&str; 16] = [
     "mcp_uc_browser_launch",
     "mcp_uc_browser_stealth",
     "mcp_uc_locate_element",
@@ -42,6 +43,7 @@ pub const TOOL_NAMES: [&str; 15] = [
     "mcp_uc_seed_session",
     "mcp_uc_list_solvers",
     "mcp_uc_capture_page_evidence",
+    "mcp_uc_capture_network",
     "mcp_uc_export_telemetry",
     "mcp_uc_navigate",
     "mcp_uc_screenshot",

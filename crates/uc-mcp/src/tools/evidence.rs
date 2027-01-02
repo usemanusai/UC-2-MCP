@@ -19,9 +19,11 @@ use uc_browser::rea_bridge::{
     ReaPageSnapshotOptions, DEFAULT_BRIDGE_ATTEMPTS, DEFAULT_BRIDGE_TIMEOUT_MS,
 };
 
-use crate::error::ToolResult;
+use crate::error::{ToolResult, UcMcpError};
+use crate::network_capture::DEFAULT_MAX_BODY_BYTES;
 use crate::state::ServerState;
 use crate::tools::browser::note_call;
+use crate::tools::network::{capture_network_artifacts, NetworkArtifactRequest};
 
 /// Arguments for `mcp_uc_capture_page_evidence`.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -70,6 +72,33 @@ pub struct CapturePageEvidenceArgs {
     /// extension. Turn this off to make a missing extension a hard error.
     #[serde(default = "default_true")]
     pub allow_dom_fallback: bool,
+    /// Include the session's HAR 1.2 network capture. Off by default because
+    /// bodies can be large; pair with `include_api`/`include_openapi` for the
+    /// complete REA-style network evidence bundle.
+    #[serde(default)]
+    pub include_har: bool,
+    /// Include the API endpoint inventory and inferred request/response schemas.
+    #[serde(default)]
+    pub include_api: bool,
+    /// Include the inferred OpenAPI 3.1 document.
+    #[serde(default)]
+    pub include_openapi: bool,
+    /// Fetch response bodies with `Network.getResponseBody` while capturing.
+    #[serde(default = "default_true")]
+    pub include_response_bodies: bool,
+    /// Optional cap on retained HTTP entries.
+    #[serde(default)]
+    pub max_network_entries: Option<u64>,
+    /// Cap on each captured request or response body, in bytes.
+    #[serde(default = "default_max_body_bytes")]
+    pub max_body_bytes: u64,
+    /// Write `har.json`, `api.json`, and `openapi.json` into this directory.
+    #[serde(default)]
+    pub output_dir: Option<String>,
+}
+
+fn default_max_body_bytes() -> u64 {
+    DEFAULT_MAX_BODY_BYTES as u64
 }
 
 fn default_max_html_bytes() -> u64 {
@@ -233,6 +262,34 @@ pub async fn capture_page_evidence(
         map.insert("html_sha256".to_string(), json!(snapshot.html.sha256));
     }
 
+    if let Some(max_entries) = args.max_network_entries {
+        if max_entries == 0 {
+            return Err(UcMcpError::InvalidArgument(
+                "max_network_entries must be at least 1".to_string(),
+            ));
+        }
+        session
+            .network
+            .set_max_entries(usize::try_from(max_entries).unwrap_or(usize::MAX));
+    }
+    if args.include_har || args.include_api || args.include_openapi {
+        let request = NetworkArtifactRequest {
+            include_har: args.include_har,
+            include_api: args.include_api,
+            include_openapi: args.include_openapi,
+            include_response_bodies: args.include_response_bodies,
+            max_body_bytes: args.max_body_bytes,
+            output_dir: args.output_dir.clone(),
+        };
+        let payload = capture_network_artifacts(&mut session, &request).await?;
+        if let Value::Object(payload) = payload {
+            let map = result.as_object_mut().expect("object literal above");
+            for (key, value) in payload {
+                map.insert(key, value);
+            }
+        }
+    }
+
     if let Some(reason) = fallback_reason {
         let map = result.as_object_mut().expect("object literal above");
         map.insert("solver".to_string(), json!("dom-probe"));
@@ -268,6 +325,13 @@ mod tests {
         assert_eq!(args.max_html_bytes, 512_000);
         assert_eq!(args.max_text_chars, 64_000);
         assert_eq!(args.max_list_items, 50);
+        assert!(!args.include_har);
+        assert!(!args.include_api);
+        assert!(!args.include_openapi);
+        assert!(args.include_response_bodies);
+        assert!(args.max_network_entries.is_none());
+        assert_eq!(args.max_body_bytes, DEFAULT_MAX_BODY_BYTES as u64);
+        assert!(args.output_dir.is_none());
 
         let args: CapturePageEvidenceArgs = serde_json::from_value(json!({
             "session_id": "session-abc",
@@ -282,7 +346,14 @@ mod tests {
             "max_html_bytes": 4096,
             "max_text_chars": 128,
             "max_list_items": 5,
-            "allow_dom_fallback": false
+            "allow_dom_fallback": false,
+            "include_har": true,
+            "include_api": true,
+            "include_openapi": true,
+            "include_response_bodies": false,
+            "max_network_entries": 50,
+            "max_body_bytes": 8192,
+            "output_dir": "captures"
         }))
         .expect("explicit");
         assert_eq!(args.session_id.as_deref(), Some("session-abc"));
@@ -298,5 +369,12 @@ mod tests {
         assert_eq!(args.max_text_chars, 128);
         assert_eq!(args.max_list_items, 5);
         assert!(!args.allow_dom_fallback);
+        assert!(args.include_har);
+        assert!(args.include_api);
+        assert!(args.include_openapi);
+        assert!(!args.include_response_bodies);
+        assert_eq!(args.max_network_entries, Some(50));
+        assert_eq!(args.max_body_bytes, 8192);
+        assert_eq!(args.output_dir.as_deref(), Some("captures"));
     }
 }

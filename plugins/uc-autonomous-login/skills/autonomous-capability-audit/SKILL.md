@@ -41,7 +41,7 @@ call needed to resolve it, and continue with a safe default where one exists.
 | Input | Source |
 | :--- | :--- |
 | Target set | `autonomous-multi-target-route-synthesis` batch or caller input; one or many targets. |
-| Baseline evidence | `mcp_uc_capture_page_evidence` with `include_snapshot: true`, `include_html: true`, and `include_text: true` (HTML, innerHTML, outerHTML, visible text, forms, storage keys, resource hosts), accessibility tree, screenshots, telemetry. |
+| Baseline evidence | `mcp_uc_capture_page_evidence` with `include_snapshot: true`, `include_html: true`, `include_text: true`, `include_har: true`, `include_api: true`, and `include_openapi: true` (complete REA bridge inventory: selectors, anti-bot verdict, HTML/innerHTML/outerHTML, text, forms, meta, links, scripts, frames, storage, cookie names, DOM summary, resource hosts, post-login) plus native HAR 1.2, API/OpenAPI/GraphQL/WebSocket/SSE artifacts, accessibility tree, screenshots, telemetry. |
 | Capability catalogue | `mcp_uc_list_solvers`, `mcp_uc_list_sessions` with `include_config`. |
 | Constraints | Allowed egress class, forbidden destinations, concurrency, authorization scope. |
 
@@ -56,7 +56,8 @@ call needed to resolve it, and continue with a safe default where one exists.
 | `mcp_uc_seed_session` | Prepare an isolated profile for probing and read solver package installation state. |
 | `mcp_uc_configure_proxy` | Read egress binding, ASN quality, and rotate/validate proxy behavior. |
 | `mcp_uc_navigate` | Follow redirects and reach the real login/challenge surface. |
-| `mcp_uc_capture_page_evidence` | Read passive anti-bot verdict, selector strategies, forms, storage keys, resource hosts, snapshot, post-login verdict. |
+| `mcp_uc_capture_page_evidence` | Read passive anti-bot verdict, selector strategies, forms, storage keys, resource hosts, snapshot, post-login verdict, and optional HAR/API/OpenAPI artifacts. |
+| `mcp_uc_capture_network` | Capture redacted HAR 1.2, API endpoint/schema inventory, and OpenAPI 3.1 to establish which API/GraphQL/WebSocket/SSE surfaces the target uses. |
 | `mcp_uc_extract_accessibility_tree` | Detect iframes, shadow/ignored nodes, dialog structure, and hidden form steps. |
 | `mcp_uc_locate_element` | Test selector resolution tiers and frame paths for each candidate field/control. |
 | `mcp_uc_interact_human` | Probe interaction requirements and timing behavior on non-destructive controls when needed. |
@@ -83,7 +84,7 @@ call needed to resolve it, and continue with a safe default where one exists.
    `fingerprint_applied` fields.
 6. `mcp_uc_navigate` to the target entry URL and record the final URL and
    redirect chain.
-7. `mcp_uc_capture_page_evidence` with snapshot enabled; store the record.
+7. `mcp_uc_capture_page_evidence` with snapshot, `include_har: true`, `include_api: true`, and `include_openapi: true` enabled; store the record and its network artifacts.
 8. `mcp_uc_extract_accessibility_tree` and `mcp_uc_screenshot` for structural
    and visual baselines.
 9. `mcp_uc_export_telemetry` to capture baseline latencies.
@@ -240,7 +241,7 @@ The profile must be directly consumable by the route synthesizer.
     "waits_ms": {"selector": 5000, "post_click": 1500, "post_challenge": 2500},
     "pace_secs": 30
   },
-  "evidence_requirements": ["html", "innerHTML", "outerHTML", "visible_text", "page_evidence", "accessibility_tree", "screenshot", "telemetry"],
+  "evidence_requirements": ["login_form", "live_map", "challenge_verdict", "html", "innerHTML", "outerHTML", "visible_text", "forms", "meta", "links", "scripts", "frames", "storage", "cookie_names", "dom_summary", "resource_hosts", "post_login", "har", "api_openapi", "accessibility_tree", "screenshot", "telemetry"],
   "capability_gaps": [],
   "unknowns": []
 }

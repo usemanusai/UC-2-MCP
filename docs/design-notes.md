@@ -47,6 +47,40 @@ never read, only names and sizes - because a snapshot lands in an evidence row.
 The post-login verdict is a heuristic that lists the signals it fired on, so a
 caller can disagree with it instead of trusting it blindly.
 
+## Native HAR, API, and OpenAPI capture
+
+The REA capture extension answers four bridge commands (login form, challenge
+verdict, live selector map, and page snapshot); it does not expose an export
+command for network traffic. HAR 1.2, the API endpoint inventory, and OpenAPI
+3.1 are therefore captured natively in `crates/uc-mcp/src/network_capture.rs`
+over the CDP `Network` domain. `mcp_uc_browser_launch` enables the domain before
+the first navigation, and every session carries a `NetworkRecorder` that ingests
+buffered events at each tool boundary (`note_call`). `mcp_uc_capture_network`
+pumps any remaining events, fetches response bodies with
+`Network.getResponseBody` while Chrome still holds them, and builds the
+artifacts; `mcp_uc_capture_page_evidence` exposes the same artifacts through
+`include_har`, `include_api`, and `include_openapi`.
+
+The HAR 1.2 output preserves redirect hops as separate entries, request and
+response headers, cookies, query/form parameters, timings, HTTP protocol, remote
+IP, resource type, and captured response bodies. The API inventory groups
+requests by origin, method, and inferred path template (numeric, UUID, and
+hex identifiers become `{id}` parameters), infers JSON/form/query schemas from
+captured samples, detects GraphQL operations, and records WebSocket handshakes,
+frames, and EventSource messages. The OpenAPI 3.1 document is generated from
+the same grouped endpoints, with path/query parameters, request bodies,
+response schemas, and inferred security schemes (Bearer, Basic, API-key, and
+cookie).
+
+Redaction happens before any artifact leaves the module: sensitive headers
+(`Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key`,
+and token headers), cookies, sensitive query/form keys, sensitive JSON keys
+(including camelCase forms such as `accessToken`), URL query values, and
+`Bearer` tokens are replaced with `<REDACTED>`. Storage and cookie *values* are
+never returned; HAR cookie entries carry names with redacted values. Response
+bodies are fetched on demand, so a body that Chrome has already evicted is
+reported with a `_error` on that HAR content instead of being fabricated.
+
 The catalogue itself is no longer only what this build compiled in.
 `mcp_uc_list_solvers` merges the index published by
 `usemanusai/uc-solver-registry` over the built-in records, once per process. The

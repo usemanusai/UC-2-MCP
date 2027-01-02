@@ -69,7 +69,8 @@ Use these exact tools; do not invent wrapper names.
 | `mcp_uc_browser_launch` | Launch an isolated browser with a per-profile fingerprint, proxy, and CDP session. |
 | `mcp_uc_browser_stealth` | Apply fingerprint stealth after challenge observation when patches are needed. |
 | `mcp_uc_navigate` | Move through the entry URL, login page, redirects, and post-login pages. |
-| `mcp_uc_capture_page_evidence` | Capture REA selectors, passive anti-bot verdict, page snapshot, forms, storage keys, resource hosts, and post-login verdict. |
+| `mcp_uc_capture_page_evidence` | Capture REA selectors, passive anti-bot verdict, page snapshot, forms, storage keys, resource hosts, post-login verdict, and optional HAR/API/OpenAPI artifacts. |
+| `mcp_uc_capture_network` | Capture redacted HAR 1.2, API endpoint/schema inventory, and OpenAPI 3.1 for the target. |
 | `mcp_uc_extract_accessibility_tree` | Read the page structure when selectors or iframe boundaries are unclear. |
 | `mcp_uc_locate_element` | Resolve selectors across the four-tier resolver and iframe paths. |
 | `mcp_uc_interact_human` | Type, click, scroll, and submit with human-shaped cursor and keystroke dynamics. |
@@ -137,9 +138,13 @@ For each target, with an isolated profile and egress:
 4. `mcp_uc_browser_launch` with an isolated profile and per-profile fingerprint.
 5. `mcp_uc_navigate` to the entry URL.
 6. `mcp_uc_capture_page_evidence` with `include_snapshot: true`,
-   `include_html: true`, and `include_text: true`; collect selectors, `html`,
-   `innerHTML`, `outerHTML`, visible text, forms, verdict, storage key names,
-   resource hosts, and page state.
+   `include_html: true`, `include_text: true`, `include_har: true`,
+   `include_api: true`, and `include_openapi: true`; collect the complete REA
+   inventory (login-form/live selectors, anti-bot verdict, HTML/innerHTML/
+   outerHTML/lengths/hash/truncation, text/lengths/truncation, forms, meta,
+   links, scripts, frames, storage keys/sizes, cookie names, DOM summary,
+   resource hosts, post-login verdict) plus native HAR 1.2 and
+   API/OpenAPI/GraphQL/WebSocket/SSE artifacts.
 7. `mcp_uc_extract_accessibility_tree` and `mcp_uc_locate_element` where the
    evidence record is ambiguous or the form is inside a frame.
 8. `mcp_uc_screenshot` to bind a viewport/full-page visual baseline as part of
@@ -231,7 +236,7 @@ unsupported-by-policy, or blocked by a specific external dependency.
     "any_of": [{"selector": "[data-testid=dashboard]"}, {"text": "Sign out"}]
   },
   "identity": {"isolation": "per-account", "fingerprint": "per-profile", "egress": "configured"},
-  "evidence": ["html", "innerHTML", "outerHTML", "visible_text", "page_evidence", "accessibility_tree", "screenshot", "telemetry"],
+  "evidence": ["login_form", "live_map", "challenge_verdict", "html", "innerHTML", "outerHTML", "visible_text", "forms", "meta", "links", "scripts", "frames", "storage", "cookie_names", "dom_summary", "resource_hosts", "post_login", "har", "api_openapi", "accessibility_tree", "screenshot", "telemetry"],
   "failure_taxonomy": ["selector_drift", "challenge", "credential_rejected", "egress_block", "timeout"]
 }
 ```
@@ -255,9 +260,11 @@ Adapt field names to the project's conventions; preserve the semantics.
 The batch is complete only when:
 
 - every target has a terminal status and a route spec version;
-- every passing target has a canary report with login success evidence,
-  complete REA artifacts (`html`, `innerHTML`, `outerHTML`, visible text, page
-  evidence, accessibility tree, screenshots, telemetry), and no secret leakage;
+- every passing target has a canary report with login success evidence, the
+  complete REA capture inventory (bridge fields, DOM/storage/meta/links/
+  scripts/frames/DOM summary/resource hosts/post-login, selector maps,
+  anti-bot verdict, HAR, API/OpenAPI, accessibility, screenshots, telemetry),
+  and no secret leakage;
 - every failed target has a classified reason (not 'unknown');
 - all sessions are closed and profiles cleaned;
 - the batch report lists per-target route version, evidence paths, attempts,

@@ -135,13 +135,13 @@
     },
     {
       "id": 13,
-      "prompt": "After login, automatically navigate to the declared objective page, extract the target value, verify it, capture the complete REA evidence bundle including HTML/innerHTML/outerHTML, and deliver it through the selected channel.",
+      "prompt": "After login, automatically navigate to the declared objective page, extract the target value, verify it, capture the complete REA capture inventory (HTML/innerHTML/outerHTML, DOM/storage, selectors, anti-bot, HAR, API/OpenAPI, accessibility, screenshots, telemetry), and deliver it through the selected channel.",
       "expected_skill": "autonomous-objective-navigator",
-      "expected_output": "A post-login navigation loop that discovers the target page, verifies the objective predicate, extracts the requested value, captures the full REA bundle at landing and objective states, and delivers through the selected channel.",
+      "expected_output": "A post-login navigation loop that discovers the target page, verifies the objective predicate, extracts the requested value, captures the complete REA inventory at landing and objective states, and delivers through the selected channel.",
       "expectations": [
-        "Confirms authenticated state and captures the full REA landing bundle first",
+        "Confirms authenticated state and captures the complete REA landing bundle first",
         "Defines an observable success predicate",
-        "Captures HTML, innerHTML, outerHTML, page evidence, accessibility tree, screenshots, and telemetry rather than screenshot-only proof",
+        "Captures HTML/innerHTML/outerHTML, text, forms, meta, links, scripts, frames, storage, cookie names, DOM summary, resource hosts, post-login verdict, selector maps, anti-bot verdict, HAR, API/OpenAPI, accessibility, screenshots, and telemetry rather than screenshot-only proof",
         "Resolves the delivery channel from environment variables/config first and uses the interactive menu only as a fallback"
       ]
     },
@@ -189,7 +189,7 @@
         "Hard-blocks forbidden destinations",
         "Pins final failure notices when policy requires and the channel supports it",
         "Verifies delivery through the selected adapter and redacts secrets",
-        "Delivers full REA evidence rather than screenshot-only evidence"
+        "Delivers the complete REA inventory (including HAR/API/OpenAPI/DOM/storage) rather than screenshot-only evidence"
       ]
     },
     {
@@ -267,7 +267,7 @@
       "expectations": [
         "Covers the complete A-Z pipeline",
         "Names the exact mcp_uc_* tools used",
-        "Captures full REA evidence including HTML, innerHTML, and outerHTML rather than screenshot-only proof",
+        "Captures the complete REA inventory including HTML/innerHTML/outerHTML, DOM/storage, selectors, anti-bot, HAR, and API/OpenAPI rather than screenshot-only proof",
         "Resolves delivery from environment variables/config first and uses the interactive menu only as a fallback",
         "Does not stop at a partial plan or placeholder implementation"
       ]
@@ -288,14 +288,15 @@
     },
     {
       "id": 26,
-      "prompt": "Export the full live REA Chrome Extension capture from this navigation session, including every logged-in page, HTML, innerHTML, outerHTML, visible text, forms, selectors, screenshots, accessibility trees, and telemetry.",
+      "prompt": "Export the full live REA Chrome Extension capture from this navigation session, including every logged-in page, HAR, API/OpenAPI, DOM/storage, HTML, innerHTML, outerHTML, visible text, forms, meta, links, scripts, frames, cookie names, DOM summary, resource hosts, selectors, anti-bot verdicts, screenshots, accessibility trees, and telemetry.",
       "expected_skill": "autonomous-rea-full-capture",
-      "expected_output": "A complete normalized REA capture bundle covering public and authenticated routes with raw and normalized artifacts, hashes, redaction, and completeness report.",
+      "expected_output": "A complete normalized REA capture bundle covering public and authenticated routes with all bridge and full-spectrum artifacts, raw and normalized data, hashes, redaction, and completeness report.",
       "expectations": [
         "Verifies the REA capture suite is active",
         "Captures logged-in pages and navigation graph",
-        "Exports raw and normalized evidence with hashes and redaction",
-        "Captures HTML, innerHTML, and outerHTML with truncation/hash accounting rather than screenshot-only data"
+        "Captures all REA bridge fields and full-spectrum HAR/API/OpenAPI/DOM/storage/selector/anti-bot artifacts",
+        "Uses mcp_uc_capture_network and include_har/include_api/include_openapi for native HAR 1.2, API, and OpenAPI 3.1 capture",
+        "Exports raw and normalized evidence with hashes and redaction"
       ]
     },
     {
@@ -306,8 +307,8 @@
       "expectations": [
         "Does not claim REA-only fields when dom-probe fallback occurred",
         "Captures every reachable state in scope",
-        "Includes replay manifest and completeness report",
-        "Does not substitute screenshots for missing HTML/DOM fields"
+        "Captures HAR/API/OpenAPI/DOM/storage/selector/anti-bot artifacts with mcp_uc_capture_network or records exact capture-error reasons",
+        "Includes replay manifest and completeness report"
       ]
     },
     {

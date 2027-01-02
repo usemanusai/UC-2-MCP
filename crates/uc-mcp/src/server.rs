@@ -18,6 +18,7 @@ use crate::tools::challenge::{self, ResolveChallengeArgs};
 use crate::tools::evidence::{self, CapturePageEvidenceArgs};
 use crate::tools::interact::{self, InteractHumanArgs};
 use crate::tools::locate::{self, AccessibilityTreeArgs, LocateElementArgs};
+use crate::tools::network::{self, CaptureNetworkArgs};
 use crate::tools::proxy::{self, ConfigureProxyArgs};
 use crate::tools::seed::{self, SeedSessionArgs};
 use crate::tools::solvers::{self, ListSolversArgs};
@@ -265,7 +266,7 @@ impl UcMcpServer {
 
     #[tool(
         name = "mcp_uc_capture_page_evidence",
-        description = "Asks the REA capture extension for the current page's login-form selectors (six strategies per field) and its passive anti-bot verdict, returning both as one evidence record. Set include_snapshot to also get the page's innerHTML and outerHTML, its visible text, every form, storage key names, resource hosts, and an honest post-login read. Never fills a field and never reads a cookie or storage value."
+        description = "Asks the REA capture extension for the current page's login-form selectors (six strategies per field) and its passive anti-bot verdict, returning both as one evidence record. Set include_snapshot for innerHTML/outerHTML, visible text, every form, storage key names, resource hosts, and a post-login read. Set include_har/include_api/include_openapi for the redacted CDP network capture: HAR 1.2 with headers, cookies, timings, and bodies, inferred API endpoint schemas, and an OpenAPI 3.1 document. Never fills a field and never exposes a cookie, token, or storage value."
     )]
     async fn capture_page_evidence(
         &self,
@@ -276,6 +277,23 @@ impl UcMcpServer {
             "mcp_uc_capture_page_evidence",
             session,
             evidence::capture_page_evidence(&self.state, args),
+        )
+        .await
+    }
+
+    #[tool(
+        name = "mcp_uc_capture_network",
+        description = "Captures the session's live network traffic as a redacted HAR 1.2 document, an API endpoint inventory with inferred request/response schemas, and an OpenAPI 3.1 document. The CDP Network domain is enabled at launch, so the capture spans the launch document, XHR/fetch, WebSockets, and server-sent events. Response bodies are fetched while Chrome holds them; sensitive headers, cookies, query/form parameters, and JSON keys are redacted. Optionally writes har.json, api.json, and openapi.json to output_dir."
+    )]
+    async fn capture_network(
+        &self,
+        Parameters(args): Parameters<CaptureNetworkArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let session = args.session_id.clone();
+        self.dispatch(
+            "mcp_uc_capture_network",
+            session,
+            network::capture_network(&self.state, args),
         )
         .await
     }

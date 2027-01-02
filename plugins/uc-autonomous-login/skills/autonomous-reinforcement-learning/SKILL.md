@@ -40,7 +40,7 @@ mocks, simulated outcomes, dummy values, placeholders, or simplified logic.
 
 | Input | Source |
 | :--- | :--- |
-| Capture corpus | `autonomous-rea-full-capture` bundle: raw evidence, HTML/innerHTML/outerHTML snapshots, screenshots, accessibility trees, telemetry, navigation graph. |
+| Capture corpus | `autonomous-rea-full-capture` bundle: raw evidence, login-form/live selectors, anti-bot verdicts, HTML/innerHTML/outerHTML snapshots, text/forms/meta/links/scripts/frames/storage/cookie names/DOM summary/resource hosts/post-login verdict, HAR, API/OpenAPI, screenshots, accessibility trees, telemetry, navigation graph. |
 | Challenge outcomes | `mcp_uc_resolve_challenge` results: paths, solver, verdict/codes, hints, slider geometry/drags/traces, success signals. |
 | Route outcomes | Reports from route synthesis/self-healing/scheduler: success, failure class, attempts, durations, credential rejections. |
 | Solver catalogue | `mcp_uc_list_solvers`: capabilities, versions, host scopes, priority, secret requirements. |
@@ -51,7 +51,8 @@ mocks, simulated outcomes, dummy values, placeholders, or simplified logic.
 
 | Tool | Learning-loop role |
 | :--- | :--- |
-| `mcp_uc_capture_page_evidence` | Collect state evidence for corpus samples and canary verification; set `include_snapshot: true`, `include_html: true`, and `include_text: true` to include `html`, `innerHTML`, and `outerHTML`. |
+| `mcp_uc_capture_page_evidence` | Collect complete REA bridge evidence for corpus samples and canary verification; set `include_snapshot: true`, `include_html: true`, `include_text: true`, `include_har: true`, `include_api: true`, and `include_openapi: true`. |
+| `mcp_uc_capture_network` | Capture redacted HAR 1.2 and API/OpenAPI/GraphQL/WebSocket/SSE artifacts for corpus samples and canary verification. |
 | `mcp_uc_screenshot` | Visual samples and canary proof. |
 | `mcp_uc_export_telemetry` | Tool-call/solver statistics for features, reward, and evaluation. |
 | `mcp_uc_resolve_challenge` | Collect challenge outcomes and test candidate solver policies live. |
@@ -76,7 +77,7 @@ with fabricated values.
 | Identity | sample id, capture id, target, URL, route version, timestamp, session/profile reference, egress reference, solver versions. |
 | Challenge | family, widget signatures, DOM/iframe evidence, visual evidence reference, attempt sequence, solver path, settings, verdict/codes, hint, success signal, failure class. |
 | Interaction | action sequence, selector tiers/frame paths, coordinates, pointer path profile, typing profile, scroll profile, waits, durations. |
-| State | page evidence reference, `html` reference, `innerHTML` reference, `outerHTML` reference, accessibility reference, screenshot references, post-challenge state, post-login/objective state. |
+| State | page evidence reference, login-form/live selector maps, anti-bot verdict, `html`/`innerHTML`/`outerHTML` references, text/forms/meta/links/scripts/frames/storage/cookie names/DOM summary/resource hosts/post-login references, HAR reference, API/OpenAPI reference, accessibility reference, screenshot references, post-challenge state, post-login/objective state. |
 | Telemetry | tool-call sequence, latencies, retries, errors, solver statistics. |
 | Labels | outcome, failure class, credential-rejection flag, risk-block flag, objective result, data-quality flags. |
 | Redaction | redaction policy version and redacted field paths/categories; no secret values. |

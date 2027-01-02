@@ -54,7 +54,8 @@ account or choose which failure is retryable.
 | `mcp_uc_browser_launch` | Launch the isolated browser session. |
 | `mcp_uc_browser_close` | Close sessions during cleanup/recovery. |
 | `mcp_uc_navigate` | Entry point for the route's login flow. |
-| `mcp_uc_capture_page_evidence` | Determine outcome and failure class for the attempt. |
+| `mcp_uc_capture_page_evidence` | Determine outcome and failure class for the attempt; enable snapshot and HAR/API/OpenAPI flags for complete evidence. |
+| `mcp_uc_capture_network` | Capture redacted HAR 1.2 and API/OpenAPI artifacts for the attempt before cleanup. |
 | `mcp_uc_resolve_challenge` | Challenge handling within the attempt. |
 | `mcp_uc_screenshot` | Evidence capture on success/terminal failure. |
 | `mcp_uc_export_telemetry` | Record tool/solver telemetry for diagnosis. |
@@ -153,7 +154,7 @@ Classify the outcome before writing state:
 
 | Outcome | Queue state | Attempt accounting | Next action |
 | :--- | :--- | :--- | :--- |
-| Login success with complete evidence | `success` | credential attempt consumed | Deliver full REA evidence bundle through selected channel; close/clean. |
+| Login success with complete evidence | `success` | credential attempt consumed | Deliver complete REA capture inventory (bridge fields + HAR/API/OpenAPI/DOM/storage/selectors/anti-bot/accessibility/screenshots/telemetry) through selected channel; close/clean. |
 | Login success but required evidence missing/truncated | `pending` (or `failed` after capture retry cap) | credential attempt consumed | Re-capture or requeue the capture stage; never mark success on screenshot-only/partial evidence. |
 | Login success but delivery failed/unverified | `pending` (or `failed` after delivery retry cap) | credential attempt consumed | Retry delivery through selected channel adapter; record exact adapter error; preserve evidence. |
 | Credential rejected after challenge cleared | `failed` if attempts exhausted, else `pending` | credential attempt consumed | Backoff; quarantine/reject credential after max. |

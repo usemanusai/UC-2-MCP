@@ -114,7 +114,8 @@ entry path.
 | `mcp_uc_browser_launch` | Launch isolated Chrome with per-profile fingerprint, proxy, extensions, and CDP session. |
 | `mcp_uc_browser_stealth` | Apply or defer stealth payload according to challenge risk. |
 | `mcp_uc_navigate` | Traverse entry, login, redirect, challenge, and post-login pages. |
-| `mcp_uc_capture_page_evidence` | Capture REA selectors, passive anti-bot verdict, snapshot, forms, storage keys, resource hosts, and post-login verdict. |
+| `mcp_uc_capture_page_evidence` | Capture REA selectors, passive anti-bot verdict, snapshot, forms, storage keys, resource hosts, post-login verdict, and optional HAR/API/OpenAPI artifacts. |
+| `mcp_uc_capture_network` | Capture redacted HAR 1.2, API endpoint/schema inventory, and OpenAPI 3.1 across login and post-login routes. |
 | `mcp_uc_extract_accessibility_tree` | Read page structure, iframes, dialogs, and hidden/ignored nodes. |
 | `mcp_uc_locate_element` | Resolve fields and controls through explicit selector, selector corpus, DOM search, and REA live map. |
 | `mcp_uc_interact_human` | Type, click, scroll, and submit with human-shaped cursor and keystroke dynamics. |
@@ -135,10 +136,14 @@ For every target, with an isolated identity and egress:
    and configured extensions.
 5. `mcp_uc_navigate` to the entry URL and record redirects.
 6. `mcp_uc_capture_page_evidence` with `include_snapshot: true`,
-   `include_html: true`, and `include_text: true`; record selectors, `html`,
-   `innerHTML`, `outerHTML`, visible text, forms, frames, storage key names,
-   resource hosts, passive anti-bot verdict, live selector map, and page
-   metadata. Do not rely on screenshot-only capture.
+   `include_html: true`, `include_text: true`, `include_har: true`,
+   `include_api: true`, and `include_openapi: true`; record the complete REA
+   bridge response (login_form fields/selectors, challenge verdict, live_map,
+   snapshot html/innerHTML/outerHTML/lengths/truncation/hash, text/lengths/
+   truncation, forms, meta, links, scripts, frames, storage keys/sizes, cookie
+   names, DOM summary, resource hosts, post_login) plus native HAR 1.2 and
+   API/OpenAPI/GraphQL/WebSocket/SSE artifacts. Do not rely on screenshot-only
+   capture.
 7. `mcp_uc_extract_accessibility_tree` and `mcp_uc_locate_element` for every
    candidate field/control; record selector tier and frame path.
 8. `mcp_uc_screenshot` for viewport and full-page baseline visual evidence as
@@ -157,9 +162,11 @@ Map every target completely:
 - challenge families, widget signatures, verdict/code fields, hints;
 - resource hosts and hosts needing bypass or direct egress;
 - storage key names and post-login URL/title/text/selector indicators;
-- complete REA capture fields: `html`, `innerHTML`, `outerHTML`, visible text,
-  forms, resource hosts, selectors, verdicts, live selector map, accessibility
-  tree, screenshots, and telemetry;
+- complete REA capture inventory: login-form/live selector maps, passive
+  anti-bot verdict, HTML/innerHTML/outerHTML/lengths/hash/truncation, visible
+  text/lengths/truncation, forms, meta, links, scripts, frames, storage
+  keys/sizes, cookie names, DOM summary, resource hosts, post-login verdict,
+  HAR, API/OpenAPI artifacts, accessibility tree, screenshots, and telemetry;
 - selector stability across two captures and every candidate tier;
 - authenticated navigation graph for post-login objective mapping.
 
@@ -229,9 +236,9 @@ conventions:
    failure taxonomy.
 2. **Runtime implementation:** isolated identity/egress acquisition, browser
    launch, navigation, human-shaped interaction, challenge orchestration,
-   post-login navigation, complete REA evidence capture (HTML, innerHTML,
-   outerHTML, visible text, page evidence, accessibility tree, screenshots,
-   telemetry), report writing, cleanup. Prefer Rust for the runtime, queue,
+   post-login navigation, complete REA evidence capture (all bridge fields
+   plus full-spectrum HAR, API/OpenAPI, DOM/storage, selector maps, anti-bot
+   verdict, accessibility, screenshots, telemetry), report writing, cleanup. Prefer Rust for the runtime, queue,
    state store, and CLI. Use complete error handling and retries; never
    simplify. Never mark a run successful when a required evidence artifact is
    missing, truncated, or undelivered.
@@ -266,16 +273,18 @@ Manifest V3 patterns verified through Context7 and live Chrome documentation.
 For every target/account in the batch:
 
 1. Run a canary through the real UC-2-MCP tools with a fresh isolated profile.
-2. Capture the post-login predicate and complete REA evidence at the
+2. Capture the post-login predicate and complete REA inventory at the
    authenticated landing and objective states: `mcp_uc_capture_page_evidence`
    with `include_snapshot: true`, `include_html: true`, and
    `include_text: true`; `mcp_uc_extract_accessibility_tree`;
    `mcp_uc_screenshot` (viewport and full-page); and
-   `mcp_uc_export_telemetry`. The bundle must include `html`, `innerHTML`,
-   `outerHTML`, visible text, forms, storage key names, resource hosts, REA
-   selectors/verdict/live map, accessibility tree, screenshots, and telemetry.
-   If a required artifact is missing or truncated, classify
-   `capture_incomplete` and repair/requeue rather than marking success.
+   `mcp_uc_export_telemetry`. The bundle must include login-form/live selector
+   maps, passive anti-bot verdict, HTML/innerHTML/outerHTML/lengths/hash/
+   truncation, visible text/lengths/truncation, forms, meta, links, scripts,
+   frames, storage keys/sizes, cookie names, DOM summary, resource hosts,
+   post-login verdict, HAR, API/OpenAPI artifacts, accessibility tree,
+   screenshots, and telemetry. If a required artifact is missing or truncated,
+   classify `capture_incomplete` and repair/requeue rather than marking success.
 3. Classify every failure as selector drift, flow drift, challenge failure,
    unsupported challenge, credential rejection, egress/risk block, post-login
    predicate mismatch, timeout, or upstream outage.
@@ -332,8 +341,9 @@ The route is complete only when all of the following are true:
 - every phase above has been executed, not just planned;
 - every target in the batch has a terminal status with evidence;
 - every route step uses real UC-2-MCP tools and real observed data;
-- every successful target has the complete REA evidence bundle (HTML,
-  innerHTML, outerHTML, visible text, page evidence, accessibility tree,
+- every successful target has the complete REA capture inventory (bridge
+  fields, DOM/storage/meta/links/scripts/frames/DOM summary/resource hosts/
+  post-login, selector maps, anti-bot verdict, HAR, API/OpenAPI, accessibility,
   screenshots, telemetry) and verified delivery through the selected channel,
   or an explicit unavailable/undelivered record with reason;
 - all challenge, identity, egress, extension, timing, and post-login

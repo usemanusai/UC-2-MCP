@@ -40,7 +40,7 @@ unredacted credentials.
 
 | Input | Source |
 | :--- | :--- |
-| Page captures | `mcp_uc_capture_page_evidence` with `include_snapshot: true`, `include_html: true`, and `include_text: true`; includes `html`, `innerHTML`, `outerHTML`, visible text, forms, storage key names, resource hosts, selectors, and verdicts. |
+| Page captures | `mcp_uc_capture_page_evidence` with `include_snapshot: true`, `include_html: true`, `include_text: true`, `include_har: true`, `include_api: true`, and `include_openapi: true`; includes login-form/live selectors, anti-bot verdict, HTML/innerHTML/outerHTML/lengths/hash/truncation, text/lengths/truncation, forms, meta, links, scripts, frames, storage keys/sizes, cookie names, DOM summary, resource hosts, post-login verdict, plus native HAR 1.2 and API/OpenAPI/GraphQL/WebSocket/SSE artifacts. |
 | Visuals | `mcp_uc_screenshot` (login, challenge states, post-login) as part of the complete REA bundle, never the only capture. |
 | Interaction traces | `mcp_uc_interact_human` calls, timing, paths, results. |
 | Challenge outcomes | `mcp_uc_resolve_challenge` steps, verdicts, hints, solver versions. |
@@ -52,7 +52,8 @@ unredacted credentials.
 
 | Tool | Learning-loop role |
 | :--- | :--- |
-| `mcp_uc_capture_page_evidence` | Primary structured capture: selectors, `html`, `innerHTML`, `outerHTML`, visible text, forms, storage key names, resource hosts, anti-bot verdict, post-login verdict. Always set `include_snapshot: true`, `include_html: true`, and `include_text: true`. |
+| `mcp_uc_capture_page_evidence` | Primary structured capture: login-form/live selectors, anti-bot verdict, HTML/innerHTML/outerHTML/lengths/hash/truncation, text/lengths/truncation, forms, meta, links, scripts, frames, storage keys/sizes, cookie names, DOM summary, resource hosts, post-login verdict. Always set `include_snapshot: true`, `include_html: true`, `include_text: true`, `include_har: true`, `include_api: true`, and `include_openapi: true`. |
+| `mcp_uc_capture_network` | Capture redacted HAR 1.2, API/OpenAPI/GraphQL/WebSocket/SSE artifacts for corpus samples and canary states; persist with `output_dir` and record `network_summary`/`body_capture`. |
 | `mcp_uc_screenshot` | Visual corpus for layout/challenge/objective states. |
 | `mcp_uc_export_telemetry` | Timing, tool-call records, solver statistics. |
 | `mcp_uc_interact_human` | Human-shaped action traces and outcomes to learn timing/paths. |
@@ -87,6 +88,8 @@ Normalize every sample to one schema before storage:
     "html_ref": "path-or-hash",
     "innerHTML_ref": "path-or-hash",
     "outerHTML_ref": "path-or-hash",
+    "har_ref": "path-or-hash-or-capture-error",
+    "api_openapi_ref": "path-or-hash-or-capture-error",
     "forms": [],
     "frames": [],
     "storage_key_names": [],
@@ -117,11 +120,13 @@ Redact secrets before writing the sample; keep only key names and references.
 
 ### 1. Capture continuously
 
-- On every route canary/attempt, collect the complete REA capture bundle:
-  `html`, `innerHTML`, `outerHTML`, visible text, forms, storage key names,
-  resource hosts, selectors, verdicts, accessibility tree, screenshots,
-  challenge results, interaction timings, and telemetry. Never collect
-  screenshot-only samples by default.
+- On every route canary/attempt, collect the complete REA capture inventory:
+  login-form/live selector maps, anti-bot verdict, HTML/innerHTML/outerHTML/
+  lengths/hash/truncation, visible text/lengths/truncation, forms, meta,
+  links, scripts, frames, storage keys/sizes, cookie names, DOM summary,
+  resource hosts, post-login verdict, HAR, API/OpenAPI, accessibility tree,
+  screenshots, challenge results, interaction timings, and telemetry. Never
+  collect screenshot-only samples by default.
 - Label outcomes from the route report (login success, credential rejected,
   challenge failed, egress block, infra timeout, objective reached).
 - Store only samples that meet retention/authorization policy.
@@ -170,9 +175,10 @@ Promote a candidate to canary only after offline evaluation passes:
 2. Run the affected route flow with `mcp_uc_navigate` and challenge/objective
    tools as needed.
 3. Capture `mcp_uc_capture_page_evidence` with `include_snapshot: true`,
-   `include_html: true`, and `include_text: true`, plus
-   `mcp_uc_extract_accessibility_tree`, `mcp_uc_screenshot`, and
-   `mcp_uc_export_telemetry`.
+   `include_html: true`, `include_text: true`, `include_har: true`,
+   `include_api: true`, and `include_openapi: true`, plus
+   `mcp_uc_capture_network`, `mcp_uc_extract_accessibility_tree`,
+   `mcp_uc_screenshot`, and `mcp_uc_export_telemetry`.
 4. Compare against baseline canary on the same target/conditions.
 5. Promote only if canary improves/meets target without regression; otherwise
    roll back and record the failed experiment.

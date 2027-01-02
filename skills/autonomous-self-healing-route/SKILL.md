@@ -38,7 +38,7 @@ route bug.
 | Input | Source |
 | :--- | :--- |
 | Route under repair | Route spec/repository version and target set. |
-| Failing evidence | Latest reports, screenshots, full `mcp_uc_capture_page_evidence` records (`include_snapshot: true`, `include_html: true`, `include_text: true`; HTML, innerHTML, outerHTML, visible text, forms, storage keys, resource hosts), accessibility trees, `mcp_uc_export_telemetry`. |
+| Failing evidence | Latest reports, screenshots, full `mcp_uc_capture_page_evidence` records (`include_snapshot: true`, `include_html: true`, `include_text: true`, `include_har: true`, `include_api: true`, `include_openapi: true`; complete REA bridge inventory plus native HAR/API/OpenAPI), `mcp_uc_capture_network` artifacts, accessibility trees, `mcp_uc_export_telemetry`. |
 | Known-good baseline | Last passing canary report, route version, capability profile, and telemetry slice. |
 | Attempt context | Queue row/attempt count, credential status, egress binding, session id/profile. |
 | Retry policy | Max attempts, cooldown rules, challenge caps, and allowed changes. |

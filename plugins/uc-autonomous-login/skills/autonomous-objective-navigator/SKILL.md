@@ -1,6 +1,6 @@
 ---
 name: autonomous-objective-navigator
-description: "Use this skill whenever authentication succeeds but the real goal is post-login: reaching a specific page/state (account, billing, settings, API keys, export), extracting data, completing an authorized account action, or capturing and delivering post-login evidence. Trigger for 'after login navigate to...', 'capture the post-login page', 'redirect and capture the objective page', 'export HTML/innerHTML/outerHTML', 'login works but route stops at dashboard', or 'verify the post-login objective'. It confirms authentication, discovers and ranks paths, handles modals/challenges, verifies an observable predicate, extracts declared fields, captures the full REA evidence bundle (HTML, innerHTML, outerHTML, visible text, page evidence, accessibility tree, screenshots, telemetry) at the landing and objective states, and delivers through the selected channel; do not use it for the login flow itself (use autonomous-multi-target-route-synthesis) or route failure repair (use autonomous-self-healing-route)."
+description: "Use this skill whenever authentication succeeds but the real goal is post-login: reaching a page/state (account, billing, settings, export), extracting data, completing an authorized account action, or capturing and delivering post-login evidence. Trigger for 'after login navigate to...', 'capture the post-login page', 'redirect and capture the objective page', 'export HTML/innerHTML/outerHTML', 'capture HAR/API/OpenAPI/DOM/storage', 'login works but route stops at dashboard', or 'verify the post-login objective'. It confirms authentication, discovers paths, handles modals/challenges, verifies an observable predicate, extracts declared fields, captures the complete REA inventory at landing and objective states (HTML/DOM/storage, selectors, anti-bot, HAR, API/OpenAPI, accessibility, screenshots, telemetry), and delivers through the selected channel; do not use it for login flow (use autonomous-multi-target-route-synthesis) or route repair (use autonomous-self-healing-route)."
 metadata:
   mcps: uc
 ---
@@ -35,10 +35,13 @@ not enough when the task asks for a specific page, data, or action.
   allows.
 - Verify objective completion from page/DOM/visual evidence; never claim a
   page was reached without proof.
-- Never capture only a screenshot by default. Capture the full REA evidence
-  bundle for the authenticated landing state and the reached objective state,
-  including HTML, innerHTML, outerHTML, visible text, forms, storage key names,
-  resource hosts, REA selectors/verdict/live map, accessibility tree,
+- Never capture only a screenshot by default. Capture the complete REA
+  capture inventory from `autonomous-rea-full-capture` for the authenticated
+  landing state and the reached objective state: HTML (innerHTML/outerHTML/
+  lengths/truncation/hash), visible text (lengths/truncation), forms, meta,
+  links, scripts, frames, storage keys/sizes, cookie names, DOM summary,
+  resource hosts, post-login verdict, login-form/live selector maps, passive
+  anti-bot verdict, HAR, API/OpenAPI artifacts, accessibility tree,
   viewport/full-page screenshots, and telemetry.
 - Never assume a delivery channel. Resolve it from environment variables or
   project configuration first; use the channel menu only as an optional
@@ -63,7 +66,8 @@ not enough when the task asks for a specific page, data, or action.
 
 | Tool | Navigator role |
 | :--- | :--- |
-| `mcp_uc_capture_page_evidence` | Discover post-login verdict, selectors, passive anti-bot verdict, live selector map, and page state. Set `include_snapshot: true`, `include_html: true`, and `include_text: true`; the snapshot returns `html`, `innerHTML`, `outerHTML`, visible text, forms, storage key names, and resource hosts. |
+| `mcp_uc_capture_page_evidence` | Discover post-login verdict, login-form selectors, passive anti-bot verdict, live selector map, and page state. Set `include_snapshot: true`, `include_html: true`, `include_text: true`, `include_har: true`, `include_api: true`, and `include_openapi: true`; capture all bridge fields (login_form, challenge, live_map, snapshot.html/text/forms/meta/links/scripts/frames/storage/cookie_names/dom/resource_hosts/post_login, html_truncated/html_sha256) plus the native `har`, `api`, `openapi`, `network_summary`, and `body_capture` fields. |
+| `mcp_uc_capture_network` | Capture the live session's redacted HAR 1.2, API endpoint/schema inventory, and OpenAPI 3.1 at the landing and objective states; use `output_dir` to persist `har.json`/`api.json`/`openapi.json` and `reset: true` only after the state is captured. |
 | `mcp_uc_extract_accessibility_tree` | Capture the full accessibility node graph and understand navigation landmarks, menus, dialogs, and hidden/ignored nodes. |
 | `mcp_uc_locate_element` | Resolve candidate links/buttons/fields across frames and selector tiers. |
 | `mcp_uc_interact_human` | Click/type/scroll through navigation, menus, modals, search, and extraction flows. |
@@ -99,11 +103,25 @@ placeholders, never a site-specific path.
   ],
   "evidence": [
     "full_rea_capture",
+    "login_form",
+    "live_map",
+    "challenge_verdict",
     "html",
     "innerHTML",
     "outerHTML",
     "visible_text",
-    "page_evidence",
+    "forms",
+    "meta",
+    "links",
+    "scripts",
+    "frames",
+    "storage",
+    "cookie_names",
+    "dom_summary",
+    "resource_hosts",
+    "post_login",
+    "har",
+    "api_openapi",
     "accessibility_tree",
     "screenshots",
     "telemetry"
@@ -123,14 +141,18 @@ confidence rather than asking a human to pick a selector.
 ### 1. Confirm authenticated state and capture the landing bundle
 
 - `mcp_uc_capture_page_evidence` with `include_snapshot: true`,
-  `include_html: true`, and `include_text: true`.
+  `include_html: true`, `include_text: true`, `include_har: true`,
+  `include_api: true`, and `include_openapi: true`.
 - Confirm the post-login verdict and URL/title are not the login page.
 - If still on login/challenge, return to the login route; do not navigate
   from an unauthenticated state.
-- Capture the full REA landing bundle: `html`, `innerHTML`, `outerHTML`,
-  visible text, forms, storage key names, resource hosts, REA selectors,
-  passive anti-bot verdict, post-login verdict, live selector map,
-  accessibility tree, viewport/full-page screenshots, and telemetry.
+- Capture the complete REA landing bundle using the full inventory in
+  `autonomous-rea-full-capture`: login-form/live-selector maps, passive
+  anti-bot verdict, HTML/innerHTML/outerHTML/lengths/hash/truncation, visible
+  text/lengths/truncation, forms, meta, links, scripts, frames, storage
+  keys/sizes, cookie names, DOM summary, resource hosts, post-login verdict,
+  native HAR 1.2 and API/OpenAPI/GraphQL/WebSocket/SSE artifacts, accessibility
+  tree, viewport/full-page screenshots, and telemetry.
 - Do not treat a screenshot as the complete landing capture.
 
 ### 2. Discover paths to the objective
@@ -167,12 +189,18 @@ For each candidate path:
   visible text/selector, or page evidence + screenshot).
 - Run the declared extraction only for fields in the objective contract; keep
   values redacted if sensitive.
-- Capture the complete REA objective bundle with
+- Capture the complete objective bundle with
   `mcp_uc_capture_page_evidence` (`include_snapshot: true`,
-  `include_html: true`, `include_text: true`), including `html`, `innerHTML`,
-  `outerHTML`, visible text, forms, storage key names, resource hosts, REA
-  selectors, passive anti-bot verdict, post-login verdict, live selector map,
-  accessibility tree, viewport/full-page screenshots, and telemetry.
+  `include_html: true`, `include_text: true`, `include_har: true`,
+  `include_api: true`, `include_openapi: true`) and
+  `mcp_uc_capture_network` (`include_har: true`, `include_api: true`,
+  `include_openapi: true`, `include_response_bodies: true`) plus the
+  full-spectrum artifacts: login-form/live-selector maps, passive anti-bot
+  verdict, HTML/innerHTML/outerHTML/lengths/hash/truncation, visible
+  text/lengths/truncation, forms, meta, links, scripts, frames, storage
+  keys/sizes, cookie names, DOM summary, resource hosts, post-login verdict,
+  HAR 1.2, API/OpenAPI/GraphQL/WebSocket/SSE artifacts, accessibility tree,
+  viewport/full-page screenshots, and telemetry.
 - If `html_truncated` is true or any required HTML field is missing, raise the
   capture limit or re-capture until the artifact is complete; record the
   exact reason if the target makes a field unavailable.
@@ -232,6 +260,9 @@ Return an objective report:
 }
 ```
 
+The report must include every field from the complete REA inventory, not only
+the abbreviated fields shown in the example.
+
 ## Failure taxonomy
 
 | Class | Signal | Response |
@@ -242,7 +273,8 @@ Return an objective report:
 | `challenge` | Challenge appears post-login | Call `mcp_uc_resolve_challenge`; retry path once. |
 | `ui_drift` | Expected link/selector missing | Re-read snapshot/accessibility tree; update path. |
 | `extraction_mismatch` | Page reached but fields missing | Capture evidence; report partial extraction; try alternate selector. |
-| `capture_incomplete` | Required HTML/innerHTML/outerHTML/page evidence/accessibility/screenshot/telemetry missing or truncated | Raise capture limits or re-capture; if still unavailable, record exact unavailable field; requeue instead of marking success. |
+| `capture_incomplete` | Any required inventory field (HTML/innerHTML/outerHTML, text, forms, meta, links, scripts, frames, storage, cookie names, DOM summary, resource hosts, post-login, selectors/live map, anti-bot, HAR, API/OpenAPI, accessibility, screenshots, telemetry) missing or truncated | Raise capture limits or re-capture/export; if still unavailable, record exact unavailable field; requeue instead of marking success. |
+| `network_capture_incomplete` | `mcp_uc_capture_network` reports empty entries, body fetch errors, or missing HAR/API/OpenAPI | Verify `network_capture.enabled` at launch; pump with `mcp_uc_capture_network`, raise `max_entries`/`max_body_bytes`, or re-capture before unload; record `network_summary` and `body_capture` failures; never fabricate artifacts. |
 | `rea_unavailable` | REA bridge falls back to `dom-probe` | Record fallback; mark REA-only fields unavailable; repair extension if full REA capture is required. |
 | `delivery_unconfigured` | No env/config/request channel and run is unattended | Record blocker and artifact paths; do not hang waiting for a human; continue/requeue per policy. |
 | `delivery_failed` | Selected channel cannot send/verify evidence | Record exact adapter/permission error; retry within policy; requeue if delivery is required. |
@@ -251,9 +283,11 @@ Return an objective report:
 ## Verification and completion
 
 - Objective predicate is proven by recorded evidence.
-- Both the authenticated landing bundle and objective bundle contain `html`,
-  `innerHTML`, `outerHTML`, visible text, page evidence, accessibility tree,
-  screenshots, and telemetry, or explicitly record why a field is unavailable.
+- Both the authenticated landing bundle and objective bundle contain the
+  complete REA capture inventory (bridge fields, DOM/storage/meta/links/
+  scripts/frames/DOM summary/resource hosts/post-login, selector maps,
+  anti-bot verdict, HAR, API/OpenAPI, accessibility, screenshots, telemetry),
+  or explicitly record why a field is unavailable.
 - Extracted values match the declared contract and contain no accidental
   secrets.
 - Evidence paths/hashes are stored and referenced in the final report.
