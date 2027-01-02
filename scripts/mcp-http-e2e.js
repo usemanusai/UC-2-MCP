@@ -69,9 +69,13 @@ async function waitForPort(port, timeoutMs = 15000) {
   const listTools = spawnSync(binary, ["--list-tools"], { encoding: "utf8" });
   const names = listTools.stdout.trim().split(/\r?\n/).filter(Boolean);
   check("--list-tools exits cleanly", listTools.status === 0, listTools.stderr);
-  check("--list-tools prints sixteen tools", names.length === 16, String(names.length));
+  check("--list-tools prints seventeen tools", names.length === 17, String(names.length));
   check("--list-tools includes browser_launch", names.includes("mcp_uc_browser_launch"));
   check("--list-tools includes capture_network", names.includes("mcp_uc_capture_network"));
+  check(
+    "--list-tools includes the extension forge",
+    names.includes("mcp_uc_autonomous_captcha_extension_forge")
+  );
 
   const version = spawnSync(binary, ["--version"], { encoding: "utf8" });
   check("--version exits cleanly", version.status === 0, version.stderr);
@@ -148,8 +152,8 @@ async function waitForPort(port, timeoutMs = 15000) {
     });
     const listed = parseSse(await listResponse.text());
     check(
-      "tools/list returns sixteen tools over HTTP",
-      listed && listed.result && listed.result.tools.length === 16,
+      "tools/list returns seventeen tools over HTTP",
+      listed && listed.result && listed.result.tools.length === 17,
       JSON.stringify(listed && listed.result && listed.result.tools && listed.result.tools.length)
     );
 

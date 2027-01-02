@@ -124,10 +124,14 @@ The lab, with the target pages these clips run against:
 | `mcp_uc_screenshot` | Captures a PNG inline or to disk for evidence binding; `full_page` captures the full scrollable page. Parameters: `output_path`, `full_page` (default `false`). |
 | `mcp_uc_browser_close` | Terminates one session or all of them. |
 | `mcp_uc_list_sessions` | Lists live sessions, ports, profiles, and call counts; `include_config` (default `false`) adds the resolved Chrome binary, profile root, telemetry database, egress proxy, settings path, and tool timeout. |
+| `mcp_uc_autonomous_captcha_extension_forge` | The autonomous-captcha-extension-forge capability: develops a complete Manifest V3 Google Chrome extension solver for an uncovered CAPTCHA family. Give it the family (`captcha_kind`: a uc-captcha kind such as `image_grid`, `image_text`, `numeric`, `slider`, `rotate`, `image_point`, `recaptcha_v2`, `hcaptcha` or `turnstile`, or `auto` for the general extension that covers every routed family), a kebab-case `slug`, optional host patterns and selector overrides; it generates the manifest, the solver engine, the content script, the background service worker, the popup, valid PNG icons and the README, zips the package with a pinned sha256, writes a uc-solver-registry record validated with the registry's own rules (priority taken from the next free rotation slot) and can merge that record into a registry `index.json`. Recognition steps use the operator's BYOK vision provider, set in the extension popup; the forge never writes an API key. Parameters: `captcha_kind` (required), `slug` (required), `name`, `version` (default `1.0.0`), `description`, `host_patterns`, `priority`, `output_dir`, `package` (default `true`), `secret_fields`, `auto_solve` (default `true`), `max_rounds` (default `10`), `vision_provider`, `vision_model`, `vision_base_url`, `selectors`, `registry_index`. |
 
 Every tool delegates to an existing UC-2 crate and adds only the MCP surface:
 typed JSON schemas, session lifetime, and telemetry. No browser logic, selector
-corpus, or interaction model is reimplemented here.
+corpus, or interaction model is reimplemented here. The extension forge is the
+one tool that writes new solver code: it reads the catalogue and validates its
+record through `uc-env`'s registry rules, and emits a self-contained extension
+whose recognition steps call the operator's own vision provider.
 
 ## Solver extensions
 
@@ -175,6 +179,17 @@ request there. `UC_SOLVER_REGISTRY` names the index (an HTTPS URL or a path) and
 `UC_SOLVER_REGISTRY_OFFLINE=1` skips the network. A registry that cannot be
 reached is reported in the answer under `registry.error` and the built-in
 catalogue is used - a network failure never fails the call.
+
+An uncovered family can be turned into a solver extension with
+`mcp_uc_autonomous_captcha_extension_forge`: give it `captcha_kind` (a puzzle
+kind or `auto`) and a kebab-case `slug` and it writes a complete Manifest V3
+package - `manifest.json`, the solver engine, content script, background
+service worker, popup, PNG icons and README - zips it under
+`dist/<slug>-<version>.zip` with the SHA-256 pinned in the result and record,
+and emits a `record.json` validated with the registry's own rules at the next
+free priority slot; pass `registry_index` to merge it into an `index.json`.
+Recognition families use the operator's BYOK vision provider configured in the
+extension popup - the forge never writes an API key.
 
 `rea-extractor` is the REA capture suite (v4.4.0). It has no store listing: the
 registry publishes it as a hosted archive pinned by SHA-256, so
@@ -537,10 +552,10 @@ The values must be the **qualified** names. ARTEX matches these lists with
 ## Development
 
 ```bash
-cargo test -p uc-mcp                                 # 125 unit tests
+cargo test -p uc-mcp                                 # 135 unit tests
 python -m unittest discover -s services/egress-mesh -p 'test_*.py'  # 4 egress bridge tests
-node scripts/mcp-smoke.js target/debug/uc-mcp        # 113 MCP conformance checks
-node scripts/mcp-http-e2e.js target/debug/uc-mcp     # 13 HTTP transport and CLI checks
+node scripts/mcp-smoke.js target/debug/uc-mcp        # 118 MCP conformance checks
+node scripts/mcp-http-e2e.js target/debug/uc-mcp     # 14 HTTP transport and CLI checks
 node scripts/mcp-browser-e2e.js target/debug/uc-mcp  # 54 real-browser checks
 node scripts/mcp-solver-e2e.js target/debug/uc-mcp   # 43 solver-extension checks
 ```
@@ -591,7 +606,7 @@ crates/uc-mcp/src/
 ├── telemetry.rs   SQLite tool-call ledger and export
 ├── transport.rs   STDIO and Streamable HTTP
 ├── server.rs      tool registry and handshake metadata
-└── tools/         one module per UC-2 subsystem, plus network.rs and solvers.rs
+└── tools/         one module per UC-2 subsystem, plus network.rs, solvers.rs, and extension_forge/
 ```
 
 ### Notes on the design document
